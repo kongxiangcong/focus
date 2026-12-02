@@ -7,3 +7,5 @@
 2026-12-02 方案已通过 agy Neon Medium 复审。模型用版本化 JSON 选择图形和组合，Host 在入库前核验，前端映射为 OpenUI Lang。正文先完成，再异步出图。下一步按门槛验证 SDK、出图正确性和窄栏阅读。
 
 [定稿方案与审核记录](../../design/visual-answer-rendering.md)
+
+2026-12-03 工程实现覆盖对话与逐段精读。经最终校验后，五篇论文的测试中 33/40 个可画图问题放行。流程语义的双人核对和真人阅读实验仍待完成。见[验收数据与结论](../../../.scratch/visual-answer-rendering/evaluation/acceptance.md)。
