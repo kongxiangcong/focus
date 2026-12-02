@@ -110,6 +110,27 @@ class DiscussionVisualTests(unittest.TestCase):
         self.assertTrue(message['evidence'])
         self.assertNotIn('visual', message)
 
+    def test_stop_after_body_completion_cancels_derived_figure(self):
+        self.ask('Compare results.')
+        self.assertTrue(self.candidate_ready.wait(3))
+        self.host.stop()
+        self.finish()
+        self.assertNotIn('visual', self.host.snapshot()['conversation'][-1])
+        self.assertEqual('completed', self.host.state['run']['status'])
+
+    def test_switching_sources_discards_late_submission_even_after_return(self):
+        import shutil
+        second = self.workspace / 'sources/second-paper'
+        shutil.copytree(self.workspace / 'sources/fixture-paper', second)
+        metadata = second / 'source.yaml'
+        metadata.write_text(json.dumps(dict(json.loads(metadata.read_text()), source_id='second-paper', identity='fixture:second')))
+        self.ask('Compare results.')
+        self.assertTrue(self.candidate_ready.wait(3))
+        self.host.select_discussion_source('second-paper')
+        self.host.select_discussion_source('fixture-paper')
+        self.finish()
+        self.assertNotIn('visual', self.host.snapshot()['conversation'][-1])
+
     def test_write_failure_keeps_body_and_evidence(self):
         self.ask('Compare results.')
         self.assertTrue(self.candidate_ready.wait(3))

@@ -57,7 +57,10 @@ def main():
                     assert bounds['width'] > 170 and bounds['labelsFit'] and not bounds['overflow'], bounds
                     body.get_by_role('button', name='查看原文').click()
                     assert svg.is_visible()
-                    body.get_by_role('button', name='[1]').click()
+                    citation = body.get_by_role('button', name='[1]')
+                    target = citation.bounding_box()
+                    assert target['width'] >= 44 and target['height'] >= 44, target
+                    citation.click()
                     assert 'We adopt the second nonlinearity after the addition.' in body.locator('blockquote').inner_text()
                     assert (fixture.workspace / 'state.json').read_bytes() == progress
                     assert not errors, errors

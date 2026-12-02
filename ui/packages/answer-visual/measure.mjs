@@ -1,41 +1,19 @@
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
 import { build } from "vite";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const reader = fileURLToPath(
   new URL("../../apps/standalone/", import.meta.url),
 );
-const component = fileURLToPath(
-  new URL("./src/AnswerVisual.tsx", import.meta.url),
-);
+const baseline = process.argv[2];
+assert.ok(baseline, "Pass a pre-feature checkout (a93bcc3) with frozen dependencies installed");
 
-async function measure(enabled) {
+async function measure(root) {
   const { output } = await build({
-    root: reader,
+    root,
     logLevel: "error",
-    configFile: reader + "vite.config.ts",
-    plugins: enabled
-      ? [
-          {
-            name: "measure-answer-visual",
-            enforce: "pre",
-            transform(code, id) {
-              if (id !== reader + "src/main.tsx") return;
-              const marker = "<App />";
-              assert.ok(code.includes(marker), "reader entry mount");
-              return (
-                "import {AnswerVisual} from " +
-                JSON.stringify(component) +
-                ";\n" +
-                code.replace(
-                  marker,
-                  "<AnswerVisual {...window.__answerVisualProbe}><App /></AnswerVisual>",
-                )
-              );
-            },
-          },
-        ]
-      : [],
+    configFile: resolve(root, "vite.config.ts"),
     build: { write: false },
   });
   const chunks = output.filter((file) => file.type === "chunk");
@@ -54,8 +32,8 @@ async function measure(enabled) {
     async: size(chunks.filter((c) => !initial.has(c))),
   };
 }
-const off = await measure(false);
-const on = await measure(true);
+const off = await measure(resolve(baseline, "ui/apps/standalone"));
+const on = await measure(reader);
 const delta = {
   initial: on.initial - off.initial,
   async: on.async - off.async,

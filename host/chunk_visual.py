@@ -61,6 +61,5 @@ def chunk_inputs(chunk, scope, source):
             if quote.strip() and line.count(quote) == 1:
                 refs.append(dict(**scope, evidenceId=f'L{i+1}.{j+1}', relation='supports', sourceLines=[i+1, i+1],
                                  quote={'exact': quote}))
-    pages = [(*source.line_span(*fragment['offsets']), fragment['page']) for fragment in (source.pdf or {}).get('blocks', [])]
     return dict(scope=scope, question='Show only quantitative comparisons or explicit dependencies in this passage.',
-                body=chunk['translation'] or chunk['sourceMarkdown'], evidence=refs, markdown=source.markdown, pages=pages)
+                body=chunk['translation'] or chunk['sourceMarkdown'], evidence=refs, markdown=source.markdown, pages=source.page_line_spans())

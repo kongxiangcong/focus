@@ -23,7 +23,8 @@
 }
 .answer-figures svg text {
   fill: currentColor;
-  font: 12px system-ui;
+  font-family: var(--reader-ui, inherit);
+  font-size: var(--reader-chart-label-size, 12px);
 }
 .answer-figures table {
   width: 100%;
@@ -37,13 +38,15 @@
   text-align: start;
   vertical-align: top;
   white-space: normal;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-bottom: 1px solid var(--reader-line, currentColor);
 }
-.answer-figures button {
+.answer-figures figure button.visual-citation {
   background: none;
   color: inherit;
   font: inherit;
   border: 0;
+  min-inline-size: var(--reader-touch-target, 44px);
+  min-block-size: var(--reader-touch-target, 44px);
   padding: 0.1em;
   text-decoration: underline;
   cursor: pointer;
@@ -65,9 +68,4 @@
   width: 0.7em;
   height: 0.7em;
   margin-inline-end: 0.4em;
-}
-.answer-figures .visual-node-label {
-  paint-order: stroke;
-  stroke: var(--focus-bg, Canvas);
-  stroke-width: 3px;
 }

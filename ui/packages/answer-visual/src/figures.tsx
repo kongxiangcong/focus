@@ -8,7 +8,8 @@ type FigureProps<T extends Block["type"]> = {
   evidenceNumbers?: Readonly<Record<string, number>>;
   onEvidence?: (id: string) => void;
 };
-const colors = ["#3975b6", "#b35a24", "#418659", "#975aa7"];
+const colors = ["var(--reader-series-1, LinkText)", "var(--reader-series-2, CanvasText)",
+  "var(--reader-series-3, Highlight)", "var(--reader-series-4, VisitedText)"];
 function Citation({
   id,
   evidenceNumbers,
@@ -19,7 +20,7 @@ function Citation({
   onEvidence?: (id: string) => void;
 }) {
   return onEvidence ? (
-    <button type="button" onClick={() => onEvidence(id)}>
+    <button className="visual-citation" type="button" onClick={() => onEvidence(id)}>
       [{evidenceNumbers?.[id] ?? id}]
     </button>
   ) : (

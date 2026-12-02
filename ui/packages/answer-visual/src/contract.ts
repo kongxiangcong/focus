@@ -1,11 +1,8 @@
 import { z } from "zod";
 import type { AnswerVisualScope } from "./AnswerVisual";
 
-const label = z
-  .string()
-  .min(1)
-  .refine((value) => Array.from(value).length <= 80);
-const id = z.string().min(1);
+const id = z.string().regex(/[^\p{White_Space}\u001c-\u001f\uFEFF]/u);
+const label = id.refine((value) => Array.from(value).length <= 80);
 const point = z.strictObject({
   method: label,
   metric: label,
@@ -37,7 +34,7 @@ const chart = z
     return (
       points.length <= 24 &&
       points.every(
-        (p) => p.metric === points[0].metric && p.unit === points[0].unit,
+        (p) => p.metric === points[0].metric && p.unit === points[0].unit && p.column === points[0].column,
       ) &&
       block.series.every(
         (s) => new Set(s.points.map((p) => p.method)).size === s.points.length,
@@ -63,7 +60,8 @@ const flow = z
     const ids = new Set(block.nodes.map((node) => node.id));
     return (
       ids.size === block.nodes.length &&
-      block.edges.every((edge) => ids.has(edge.from) && ids.has(edge.to))
+      block.edges.every((edge) => edge.from !== edge.to && ids.has(edge.from) && ids.has(edge.to)) &&
+      new Set(block.edges.flatMap(edge => [edge.from, edge.to])).size === ids.size
     );
   });
 const schema = z

@@ -25,7 +25,7 @@ class VisualTasks:
         logging.getLogger(__name__).info('answer_visual %s', entry)
         return entry
 
-    def start(self, key, inputs, publish):
+    def start(self, key, inputs, publish, *, finished=None):
         """inputs() supplies derive_visual arguments. publish(record) runs under Host lock."""
         with self.lock:
             if not self.enabled or self.closed:
@@ -72,6 +72,8 @@ class VisualTasks:
                 with self.lock:
                     if self.active.get(key) == (task_id, cancelled):
                         self.active.pop(key)
+                        if finished:
+                            finished(reason)
                     receipt = self.report(reason, round((time.monotonic() - started) * 1000), usage.get('totalTokens'))
                     receipt['taskId'] = task_id
 
@@ -85,6 +87,12 @@ class VisualTasks:
                 task_id, cancelled = item
                 cancelled.set()
                 self.turns.cancel(scope=task_id, immediate=True, background=True)
+
+    def cancel_matching(self, predicate):
+        with self.lock:
+            for key in list(self.active):
+                if predicate(key):
+                    self.cancel(key)
 
     def close(self):
         with self.lock:

@@ -126,3 +126,13 @@ it("draws labelled residual-block operations and their directed edge", async () 
   expect(svg?.textContent).toContain("second nonlinearity");
   expect(svg?.querySelector("[marker-end]")).toBeTruthy();
 });
+
+it("agrees with the Host on shared structural cases", async () => {
+  const { default: cases } = await import("../../../../tests/fixtures/answer-visual-contract.json");
+  const { readVisual } = await import("./contract");
+  for (const { field, value, valid } of cases) {
+    const current = field in scope ? { ...scope, [field]: value } : scope;
+    const block = field in scope ? chart : { ...chart, [field]: value };
+    expect(Boolean(readVisual({ ...record([block]), ...current }, current))).toBe(valid);
+  }
+});

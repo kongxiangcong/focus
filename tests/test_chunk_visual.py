@@ -108,6 +108,30 @@ class ChunkVisualTests(ReadingFixture, unittest.TestCase):
         self.assertEqual(chunk, self.host.snapshot()['current'])
         self.assertEqual(before, (self.workspace / 'state.json').read_bytes())
 
+    def test_same_selection_can_retry_after_failed_write(self):
+        chunk = self.view['current']
+        request = dict(planId=chunk['planId'], chunkId=chunk['chunkId'], readingVersion=1, answerRevision=chunk['answerRevision'])
+        self.host.request_chunk_visual(chunk['sourceId'], request)
+        self.assertTrue(self.ready.wait(3))
+        with patch('host.service.write_document', side_effect=OSError):
+            self.submit()
+        self.ready.clear()
+        self.host.request_chunk_visual(chunk['sourceId'], request)
+        self.assertTrue(self.ready.wait(1))
+        self.submit()
+        self.assertEqual('he', self.host.snapshot()['current']['visual']['blocks'][0]['id'])
+
+    def test_same_selection_gets_only_one_retry_after_repeated_timeouts(self):
+        chunk = self.view['current']
+        request = dict(planId=chunk['planId'], chunkId=chunk['chunkId'], readingVersion=1, answerRevision=chunk['answerRevision'])
+        with patch.object(self.host.visual_tasks.turns, 'run_submission', side_effect=TimeoutError) as call:
+            for _ in range(4):
+                self.host.request_chunk_visual(chunk['sourceId'], request)
+                deadline = time.monotonic() + 3
+                while self.host.visual_tasks.active and time.monotonic() < deadline:
+                    time.sleep(.01)
+            self.assertEqual(2, call.call_count)
+
     def test_pending_generation_is_discarded_after_advancing_and_can_be_requested_for_history(self):
         chunk = self.view['current']
         request = dict(planId=chunk['planId'], chunkId=chunk['chunkId'], readingVersion=1, answerRevision=chunk['answerRevision'])

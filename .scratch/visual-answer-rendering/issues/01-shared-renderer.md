@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+**Delivery:** 已完成只读渲染原型和工程预检。
+
 - [x] 用 pnpm 发布包验证 React 19 与 TypeScript 兼容性。将受限 JSON 图块映射为 OpenUI Lang，用同一只读组件库演示柱状、折线、分支流程、双图组合和空图块。
 - [x] 渲染前检查实际解析树，仅接受已注册组件、常量及预期引用。特殊字符和 Unicode 往返一致；未知版本、类型错误、超出设计上限或渲染异常均可阅读原正文。
 - [x] 桌面窄栏及手机上标题、单位、图例和引用清晰；缺测留空，长标签可换行，辅助技术可读取等价数据表或节点与边列表。
@@ -15,13 +17,13 @@
 
 在 `a93bcc3` 的独立工作树上使用 npm 发布的 `@openuidev/react-lang` 与 `@openuidev/lang-core` 1.2.0，React 19.2.8、TypeScript 5.9.3、Vite 7.3.6。只读原型通过工程门槛，可供 02 接入。原型不产生模型调用。
 
-从仓库根目录执行：
+在已按冻结锁文件安装依赖的基线检出（a93bcc3）和当前检出之间比较正式构建。将下方绝对路径替换为基线目录，从当前仓库根目录执行：
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm --filter @focus/answer-visual typecheck
 pnpm --filter @focus/answer-visual test
-pnpm --filter @focus/answer-visual measure
+pnpm --filter @focus/answer-visual measure /absolute/path/to/a93bcc3-checkout
 pnpm --filter @focus/answer-visual exec vite
 ```
 

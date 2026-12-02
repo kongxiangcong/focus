@@ -89,3 +89,74 @@ class TaskDeadlineTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, .8)
         release.set()
         self.assertTrue(closed.wait(1))
+
+class QuantitativeSourceTests(unittest.TestCase):
+    def test_unit_cannot_be_taken_from_digits_and_rows_with_different_batch_sizes_cannot_be_pooled(self):
+        for header, rows, changes in [
+            ('Score', ['| A | 95 |'], dict(metric='Score', column='Score', unit='5', value='9')),
+            ('Score (%) | Batch size', ['| A | 95 | 32 |', '| B | 97 | 256 |'],
+             dict(metric='Score', column='Score (%)', unit='%', value='95')),
+        ]:
+            paper = '\n'.join(['Condition: ImageNet validation', '', '| Model | ' + header + ' |',
+                                '| --- |' + ' --- |' * len(header.split('|')), *rows])
+            points = [dict(POINT, **changes)]
+            if len(rows) > 1:
+                points.append(dict(points[0], method='B', row='B', value='97', evidenceId='b'))
+            refs = [evidence(key, i + 5, row) for i, (key, row) in enumerate(zip('ab', rows))]
+            with self.subTest(header=header), self.assertRaises(VisualRejected):
+                validate_visual(SCOPE, chart(points), refs, paper)
+
+class EndpointSemanticsTests(unittest.TestCase):
+    def test_published_edges_connect_both_endpoints_and_explain_verified_direction(self):
+        for quote, source, target, orphan in [
+            ('Encoder no longer feeds Decoder', 'Encoder', 'Decoder', False),
+            ('Stage A feeds a buffer and is independent of Stage B', 'Stage A', 'Stage B', False),
+            ('Encoder feeds PreDecoder', 'Encoder', 'Decoder', False),
+            ('Encoder feeds Decoder', 'Encoder', 'Decoder', True),
+            ('Encoder feeds Decoder', 'Encoder', 'Decoder', False),
+        ]:
+            nodes = [dict(id='a', label=source), dict(id='b', label=target)]
+            if orphan:
+                nodes.append(dict(id='c', label='Invented'))
+            edge = {'from': 'a', 'to': 'b', 'relation': 'feeds', 'evidenceId': 'e'}
+            flow = dict(type='flow', id='f', title='Data flow', arrowMeaning='The target feeds the source',
+                        nodes=nodes, edges=[edge])
+            def validate():
+                return validate_visual(SCOPE, dict(schemaVersion=1, blocks=[flow]), [evidence('e', 1, quote)], quote)
+            with self.subTest(quote=quote, orphan=orphan):
+                if quote == 'Encoder feeds Decoder' and not orphan:
+                    self.assertEqual('Input flows from source to target', validate()['blocks'][0]['arrowMeaning'])
+                else:
+                    with self.assertRaises(VisualRejected):
+                        validate()
+
+class SharedContractTests(unittest.TestCase):
+    def test_shared_structural_cases(self):
+        import json
+        from pathlib import Path
+        cases = json.loads((Path(__file__).parent / 'fixtures/answer-visual-contract.json').read_text())
+        for case in cases:
+            scope, record = dict(SCOPE), chart([POINT])
+            field = case['field']
+            (scope if field in scope else record['blocks'][0])[field] = case['value']
+            ref = dict(evidence('a', 5, '| A | １,２３４.５０ |'), **scope)
+            with self.subTest(case=case):
+                try:
+                    validate_visual(scope, record, [ref], PAPER)
+                    valid = True
+                except VisualRejected:
+                    valid = False
+                self.assertEqual(case['valid'], valid)
+
+class MultiMetricTests(unittest.TestCase):
+    def test_accuracy_and_latency_in_one_table_support_two_independent_charts(self):
+        rows = ['| A | 95 | 8 |', '| B | 91 | 6 |']
+        paper = '\n'.join(['Condition: ImageNet validation', '', '| Model | Accuracy (%) | Latency (ms) |',
+                            '| --- | --- | --- |', *rows])
+        refs = [evidence(key, i + 5, row) for i, (key, row) in enumerate(zip('ab', rows))]
+        blocks = []
+        for metric, unit, values in [('Accuracy', '%', ['95', '91']), ('Latency', 'ms', ['8', '6'])]:
+            points = [dict(POINT, row=m, method=m, metric=metric, unit=unit, column=f'{metric} ({unit})',
+                           value=v, evidenceId=m.lower()) for m, v in zip('AB', values)]
+            blocks.append(dict(chart(points)['blocks'][0], id=metric))
+        self.assertEqual(blocks, validate_visual(SCOPE, dict(schemaVersion=1, blocks=blocks), refs, paper)['blocks'])

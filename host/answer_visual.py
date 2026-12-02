@@ -36,6 +36,10 @@ SUBMISSION = obj(schemaVersion={'const': 1}, blocks=array({'anyOf': [CHART, FLOW
 TOOL = dict(name='submit_answer_visual', description='Submit the final v1 read-only blocks, in display order.', inputSchema=SUBMISSION)
 
 
+def nonblank(value):
+    return isinstance(value, str) and re.search(r'[^\s\ufeff]', value) is not None
+
+
 def check_schema(schema, value):
     if 'anyOf' in schema:
         if schema is VALUE:
@@ -56,7 +60,7 @@ def check_schema(schema, value):
         for item in value:
             check_schema(schema['items'], item)
     elif schema['type'] == 'string':
-        require(isinstance(value, str) and value.strip(), 'schema')
+        require(nonblank(value), 'schema')
         require(len(value) <= schema.get('maxLength', 16384), 'limit')
         if 'pattern' in schema:
             require(re.fullmatch(schema['pattern'], value), 'schema')
@@ -126,6 +130,12 @@ def checked_quote(ref, scope, lines):
     return first - 1, last - 1, exact
 
 
+OUTCOME_HEADER = re.compile(
+    r'(?:(?:top-?[0-9]+ )?(?:accuracy|error(?: rate)?)|precision|recall|f1(?: score)?)\s*\(%\)'
+    r'|(?:latency|inference time|runtime)\s*\((?:ms|s|sec|min)\)'
+    r'|(?:memory(?: usage)?|model size)\s*\((?:KB|MB|GB)\)', re.I)
+
+
 def check_chart(block, refs, scope, lines, pages):
     points = [p for s in block['series'] for p in s['points']]
     require(len(points) <= 24, 'limit')
@@ -139,6 +149,7 @@ def check_chart(block, refs, scope, lines, pages):
                     and all(Decimal(a[2]) < Decimal(b[2]) for a, b in zip(samples, samples[1:]))
                     and not any(re.search(r'[a-zA-Z]-$', m[1]) for m in samples), 'table')
     tables = set()
+    comparison_contexts = set()
     for p in points:
         first, last, exact = checked_quote(refs.get(p['evidenceId']), scope, lines)
         matching = [i for i in range(first, last + 1) if lines[i].strip().startswith('|')
@@ -150,6 +161,10 @@ def check_chart(block, refs, scope, lines, pages):
                      and last_line >= start + 1}) <= 1, 'table')
         require(i >= start + 2 and norm(p['column']) in rows[0][1:], 'table')
         col = rows[0].index(norm(p['column']))
+        # Other reported outcomes can vary. Unknown companion columns are held
+        # constant because they may encode a batch size, setting or subgroup.
+        comparison_contexts.add(tuple(rows[i-start][j] for j, name in enumerate(rows[0])
+                                      if j not in (0, col) and not OUTCOME_HEADER.fullmatch(name)))
         # The citation must cover this column's cell, even for repeated values on the row.
         offset = sum(len(line) + 1 for line in lines[first:i]) + lines[i].index('|') + 1
         cells = lines[i].strip()[1:-1].split('|')
@@ -167,59 +182,109 @@ def check_chart(block, refs, scope, lines, pages):
                           if c.lower().startswith('reported unit:')}
         if header and re.fullmatch(r'%|ms|s|sec|min|h|Hz|MB|GB|KB|GFLOPs?|TFLOPs?|W|mW', header[2], re.I):
             require(unit == header[2], 'table')
-        if header and header[2] == unit:
+        if header and header[2] == unit and re.fullmatch(r'[%A-Za-zµμ/]+', unit):
             explicit_units.add(unit)
             column = header[1].strip()
         require(metric == column, 'table')
         cell = rows[i-start][col]
-        if cell.endswith(unit):
-            explicit_units.add(unit)
-            cell = cell[:-len(unit)].strip()
+        quantity = re.fullmatch(r'(-?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?)\s*([%A-Za-zµμ/]+)?', cell)
+        if quantity:
+            cell, suffix = quantity.groups()
+            if suffix:
+                explicit_units.add(suffix)
         require(explicit_units == {unit}, 'table')
         if p['value'] is None:
             require(cell in ('', '—', '–', '-', 'N/A'), 'table')
         else:
             require(re.fullmatch(r'-?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?', cell)
                     and Decimal(cell.replace(',', '')) == Decimal(p['value']), 'table')
-    require(len(tables) == 1, 'table')
+    require(len(tables) == len(comparison_contexts) == 1, 'table')
+
+
+# Only an entire, direct connector can establish an edge. Each grammar also determines
+# which reader-facing caption the Host may publish for the arrow.
+EDGE_GRAMMARS = {
+    True: {
+        'order': r'before|(?:is |are )?followed by|then|随后',
+        'input': r'feeds?|(?:is |are )?(?:first )?(?:pass(?:ed|es)?|sent) (?:through|to|into)|输入|传给|传递给',
+        'derivation': r'produces?|forms?|生成',
+    },
+    False: {
+        'order': r'after|follows?',
+        'input': r'receives? input from',
+        'dependency': r'depends? on|依赖',
+        'derivation': r'(?:is |are )?(?:derived|scaled|computed|obtained) from|来自|基于',
+    },
+}
+EDGE_CAPTIONS = {
+    'order': ('Source precedes target', '箭头由先执行的操作指向后执行的操作'),
+    'dependency': ('Target depends on source', '箭头由依赖项指向使用它的节点'),
+    'input': ('Input flows from source to target', '箭头由输入来源指向接收方'),
+    'derivation': ('Source is used to derive target', '箭头由来源指向派生结果'),
+}
 
 
 def check_edge(source, target, relation, quote):
     text, source, target, relation = (norm(s).casefold() for s in (quote, source, target, relation))
-    require(text.count(source) == text.count(target) == 1 and source != target, 'evidence')
-    start, end = text.index(source), text.index(target)
-    if start < end:
-        between = text[start + len(source):end]
-        direction = r'before|followed by|feeds?|(?:pass(?:ed|es)?|sent) (?:through|to|into)|produces?|forms?|forming|(?:as|into) (?:the )?input|then|输入|传给|生成|随后|传递'
-    else:
-        between = text[end + len(target):start]
-        direction = r'after|depends? on|(?:receives?|derived|scaled|computed|obtained) from|follows?|依赖|来自|基于'
-    require(relation in between and re.search(direction, between)
-            and not re.search(r'[.;!?。；]|\b(?:not|never|unless|without|if|may|might)\b|并非|不需要', text), 'evidence')
+    require(source != target and text.count(source) == text.count(target) == 1, 'evidence')
+    require(not re.search(r'[.;!?。；]|\b(?:no|not|never|unless|without|if|may|might|whether|hypothetical|false)\b'
+                          r'|并非|不|未|假设', text), 'evidence')
+    for label in (source, target):
+        require(re.search(r'(?<![a-z0-9_-])' + re.escape(label) + r'(?![a-z0-9_-])', text), 'evidence')
+    left, right = text.index(source), text.index(target)
+    forward = left < right
+    first, second = (source, target) if forward else (target, source)
+    prefix, between = text.split(first)
+    between, suffix = between.split(second)
+    # Bare noun phrases or simple declarative introductions only. Other framing may
+    # qualify the relationship, even if the connector itself appears affirmative.
+    require(re.fullmatch(r'(?:the |we (?:adopt|use) (?:the )?)?', prefix) and not suffix.strip(), 'evidence')
+    connector = between.strip().lstrip(',').strip()
+    for kind, pattern in EDGE_GRAMMARS[forward].items():
+        match = re.fullmatch(r'(' + pattern + r')(?: (?:the|a|an|our baseline))?', connector)
+        if match:
+            predicate = match[1]
+            acceptable = {predicate, re.sub(r'^(?:is|are) ', '', predicate),
+                          re.sub(r'^(?:(?:is|are) )?(?:first )?', '', predicate)}
+            require(relation in acceptable, 'evidence')
+            return kind
+    raise VisualRejected('evidence')
 
 
 def validate_visual(scope, submission, evidence, markdown, *, pages=()):
-    require(all(isinstance(scope.get(key), str) and scope[key] for key in SCOPE_KEYS), 'scope')
+    require(all(nonblank(scope.get(key)) for key in SCOPE_KEYS), 'scope')
     try:
-        size = len(json.dumps([scope, submission], ensure_ascii=False, separators=(',', ':')).encode())
+        size = len(json.dumps({**{k: scope[k] for k in SCOPE_KEYS}, **submission}, ensure_ascii=False, separators=(',', ':')).encode())
     except (ValueError, TypeError, RecursionError, UnicodeError):
         raise VisualRejected('schema') from None
     require(size <= 16384, 'limit')
     check_schema(SUBMISSION, submission)
-    record = {'schemaVersion': 1, **{key: scope[key] for key in SCOPE_KEYS}, 'blocks': submission['blocks']}
+    record = {'schemaVersion': 1, **{key: scope[key] for key in SCOPE_KEYS}, 'blocks': list(submission['blocks'])}
     require(len({b['id'] for b in record['blocks']}) == len(record['blocks']), 'schema')
     refs = {ref['evidenceId']: ref for ref in evidence}
     lines = markdown.split('\n')
-    for block in record['blocks']:
+    for index, block in enumerate(record['blocks']):
         if block['type'] == 'chart':
             check_chart(block, refs, scope, lines, pages)
         else:
             nodes = {n['id']: n['label'] for n in block['nodes']}
             require(len(nodes) == len(block['nodes']), 'schema')
+            require({e[k] for e in block['edges'] for k in ('from', 'to')} == set(nodes), 'evidence')
+            kinds = set()
             for edge in block['edges']:
                 require(edge['from'] in nodes and edge['to'] in nodes and edge['from'] != edge['to'], 'schema')
-                _, _, quote = checked_quote(refs.get(edge['evidenceId']), scope, lines)
-                check_edge(nodes[edge['from']], nodes[edge['to']], edge['relation'], quote.rstrip('.。'))
+                first, last, quote = checked_quote(refs.get(edge['evidenceId']), scope, lines)
+                span = '\n'.join(lines[first:last+1])
+                before, after = span.split(quote)
+                require((not before.strip() or before.rstrip().endswith(('.', '。', '!', '！', '?', '？')))
+                        and (not after.strip() or quote.endswith(('.', '。', '!', '！', '?', '？'))
+                             or after.strip() in ('.', '。')), 'evidence')
+                kinds.add(check_edge(nodes[edge['from']], nodes[edge['to']], edge['relation'], quote.rstrip('.。')))
+            require(len(kinds) == 1, 'evidence')
+            zh = bool(re.search(r'[\u3400-\u9fff]', block['title']))
+            block = dict(block, arrowMeaning=EDGE_CAPTIONS[kinds.pop()][int(zh)])
+            record['blocks'][index] = block
+    require(len(json.dumps(record, ensure_ascii=False, separators=(',', ':')).encode()) <= 16384, 'limit')
     return record
 
 

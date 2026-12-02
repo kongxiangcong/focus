@@ -113,6 +113,7 @@ class HostService:
         self.setup = BackendSetup(registry=self.registry, verification=verification)
         self.visual_tasks = VisualTasks(self.lock, self._build_backend)
         self.chunk_visual_request = None
+        self.chunk_visual_retryable = False
         self.discussion_summaries = CandidateTurns(self._build_backend)
         self.ingestion_inspector = IngestionInspector(self._build_backend, admission=self._foreground_ai_operation,
                                                       guarded_factory=True)
@@ -920,6 +921,7 @@ class HostService:
     def open_prepared_reading(self, source_id, *, request_id):
         with self.lock:
             operation = self.reading_app.core.open_ready(source_id, request_id=request_id)
+            self.visual_tasks.cancel_matching(lambda key: key[1] != source_id)
             self.state['discussionSourceId'] = None
             self.state['displayReading'] = True
             self.changed()
@@ -930,6 +932,7 @@ class HostService:
             operation = self.reading_app.core.activate_candidate(source_id,
                 plan_id=payload.get('planId'), reading_revision=payload.get('readingRevision'),
                 request_id=payload.get('requestId'))
+            self.visual_tasks.cancel_matching(lambda key: key[1] != source_id)
             self.state['discussionSourceId'] = None
             self.state['displayReading'] = True
             self.changed()
@@ -957,6 +960,7 @@ class HostService:
             if selection is not None and self.reading_app.status(source_id) is None:
                 self.prepare_reading(source_id, request_id=uuid.uuid4().hex)
             self._cancel_early_summary_locked()
+            self.visual_tasks.cancel_matching(lambda key: key[1] != source_id)
             discussions.select(self.state, source_id, discussion_id=discussion_id or round_discussion)
             self.state['discussionSourceId'] = source_id
             self.state['displayReading'] = True
@@ -1897,6 +1901,7 @@ class HostService:
                     discussion_id = discussions.select(self.state, source_id)
                 result = self.reading_versions.reset(source_id, request_id, expected=expected, discussion_id=discussion_id,
                     capture=lambda plan, bundle: self._capture_reading_version(source_id, discussion_id, plan, bundle), clock=self.clock)
+                self.visual_tasks.cancel_matching(lambda key: key[1] == source_id)
                 self._cancel_early_summary_locked()
                 worker = self.reading_workers.get(source_id)
                 if (worker and worker.is_alive()
@@ -1993,6 +1998,7 @@ class HostService:
         source_id, reading_version = selection['sourceId'], selection['readingVersion']
         if source_id == state.get('current_source_id') and selected_version(state, source_id) == reading_version:
             discussion_id = version_metadata(state, source_id)['discussion_id']
+            self.visual_tasks.cancel_matching(lambda key: key[1] == source_id)
             self._cancel_early_summary_locked()
             discussions.select(self.state, source_id, discussion_id=discussion_id)
             cursor = state['sources'][source_id]
@@ -2682,7 +2688,7 @@ class HostService:
                 self.state['run']['terminalAt'] = self.clock()
                 self.store.archive_execution(self.state['run'])
                 self.changed()
-                if completed and discussion and self.visual_tasks.enabled and not text_only(content):
+                if completed and discussion and self.visual_tasks.enabled and not self.stop_requested and not text_only(content):
                     self._derive_discussion_visual(discussion, self.state['run']['runId'])
             if discussion and self.state['run'] and self.state['run']['status'] == 'completed':
                 self._schedule_early_summary(discussion)
@@ -2705,15 +2711,14 @@ class HostService:
                 raise VisualRejected('scope')
             bundle = _source_bundle_at_version(self.workspace / 'sources' / source, scope['bundleVersion'])
             source_blocks = SourceBlocks(bundle, document['markdown'])
-            pages = [(*source_blocks.line_span(*fragment['offsets']), fragment['page'])
-                     for fragment in (source_blocks.pdf or {}).get('blocks', [])]
             return dict(scope=scope, question=discussion['requestContent'], body=body, evidence=evidence,
-                        markdown=document['markdown'], pages=pages)
+                        markdown=document['markdown'], pages=source_blocks.page_line_spans())
 
         def publish(record):
             current = next((m for m in self.state['conversation'] if m['messageId'] == scope['messageId']), None)
             if (not current or current.get('answerRunId') != run_id or self.state['sessionId'] != session
                     or any(current.get(k) != scope[k] for k in ('sourceId', 'discussionId', 'answerRevision'))
+                    or (self.state.get('discussionSourceId') or self.core.window()['source']['sourceId']) != source
                     or current.get('bundle') != scope['bundleVersion'] or current.get('content') != body
                     or self.source_notes.generation(source, version) != discussion['generation']
                     or self.source_notes.bundle_version(source, version) != scope['bundleVersion']
@@ -2732,7 +2737,7 @@ class HostService:
                     raise VisualRejected('storage') from None
                 self._publish_snapshot_locked()
 
-        return self.visual_tasks.start(('discussion', scope['discussionId'], scope['messageId']), inputs, publish)
+        return self.visual_tasks.start(('discussion', source, scope['discussionId'], scope['messageId']), inputs, publish)
 
     def request_chunk_visual(self, source_id, payload):
         # A view requests just its selected, already rendered passage. Snapshot polling never schedules work.
@@ -2756,11 +2761,13 @@ class HostService:
                 return None
             session = self.state['sessionId']
             selection = (session, state.get('reading_revision', 0), tuple(scope.values()))
-            if selection == self.chunk_visual_request:
+            retry = selection == self.chunk_visual_request
+            if retry and not self.chunk_visual_retryable:
                 return None
             self.chunk_visual_request = selection
-            key = ('reading',)
-            self.visual_tasks.cancel(key)
+            self.chunk_visual_retryable = False
+            key = ('reading', source_id)
+            self.visual_tasks.cancel_matching(lambda key: key[0] == 'reading')
             path = visual_path(self.workspace, chunk, version)
             if cached_visual(path, scope) is not None:
                 return None
@@ -2789,7 +2796,11 @@ class HostService:
                 if record['blocks']:
                     self._publish_snapshot_locked()
 
-            self.visual_tasks.start(key, inputs, publish)
+            def finished(reason):
+                # Permit one fresh request for a transient failure on this selection.
+                self.chunk_visual_retryable = not retry and reason in ('timeout', 'storage', 'runtime')
+
+            self.visual_tasks.start(key, inputs, publish, finished=finished)
             return None
 
     def acknowledge_visual(self, source, payload):
@@ -3110,6 +3121,7 @@ class HostService:
 
     def stop(self, *, project=True):
         with self.lock:
+            self.visual_tasks.cancel_matching(lambda key: key[0] == 'discussion')
             if not self.state['run'] or self.state['run']['status'] not in ACTIVE:
                 return self.snapshot() if project else None
             self.stop_requested = True
@@ -3167,6 +3179,7 @@ class HostService:
             if self.resetting:
                 raise ValueError('正在新建会话。')
             self.resetting = True
+            self.visual_tasks.cancel_matching(lambda key: True)
             self._cancel_early_summary_locked()
             worker = self.worker
         try:
