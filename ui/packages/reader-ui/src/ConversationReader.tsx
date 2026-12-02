@@ -1,4 +1,5 @@
 import { forwardRef, memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { AnswerVisual, type AnswerVisualScope } from "@focus/answer-visual";
 import { createReaderId, type ReaderHost, type ReaderHostResult, type ReaderMessage, type ReadingDocument, type ReadingOpening, type ReadingWindow, type SourceTextSelectionInput } from "@focus/reader-contracts";
 import { useEvidenceNavigation, type EvidenceNavigation, type EvidenceNavigationIntent } from "./evidence-navigation";
 import type { ReadingSession } from "./reading-session";
@@ -191,14 +192,17 @@ const ConversationComposer = memo(forwardRef<ComposerHandle, ComposerProps>(func
 interface MessageItemProps {
   message: ReaderMessage;
   markdown: string;
+  visualScope?: AnswerVisualScope;
+  evidenceNumbers?: Readonly<Record<string, number>>;
+  host: ReaderHost;
   isSelected: boolean;
   activeCitation?: string;
   onSelect: (messageId: string) => void;
-  onCite: (message: ReaderMessage, id: string, keyboard: boolean, origin: HTMLButtonElement) => void;
+  onCite: (message: ReaderMessage, id: string, keyboard: boolean, origin?: HTMLButtonElement) => void;
 }
 
 const ConversationMessage = memo(function ConversationMessage({
-  message, markdown, isSelected, activeCitation, onSelect, onCite,
+  message, markdown, isSelected, activeCitation, onSelect, onCite, visualScope, host, evidenceNumbers,
 }: MessageItemProps) {
   const handleCitation = useCallback((id: string, keyboard: boolean, origin: HTMLButtonElement) => onCite(message, id, keyboard, origin), [onCite, message]);
   return <section
@@ -214,6 +218,17 @@ const ConversationMessage = memo(function ConversationMessage({
       activeCitation={activeCitation}
       onCitation={message.role === "assistant" ? handleCitation : undefined}
     />
+    {visualScope && message.role === "assistant" && message.visual != null && (
+      <AnswerVisual visual={message.visual} scope={visualScope} language={/[\u3400-\u9fff]/.test(markdown) ? "zh" : "en"}
+        evidenceNumbers={evidenceNumbers}
+        onFailure={() => { void host.acknowledgeVisual?.({ ...visualScope, blockId: "", mode: "error" }).catch(() => {}); }}
+        onEvidence={id => {
+          const origin = globalThis.document.activeElement;
+          onCite(message, id, origin?.matches(":focus-visible") ?? false, origin instanceof HTMLButtonElement ? origin : undefined);
+        }}
+        onDisplayed={report => { void host.acknowledgeVisual?.({ ...visualScope, ...report }).catch(() => {}); }}
+      />
+    )}
   </section>;
 });
 
@@ -774,7 +789,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
     view.discussionId, view.sourceBundleVersion, view.sourceGeneration, view.resetVersion,
     selected?.messageId, mobile, showingTranslation, projections, moveTo]);
 
-  const cite = useCallback((message: ReaderMessage, id: string, keyboard: boolean, origin: HTMLButtonElement) => {
+  const cite = useCallback((message: ReaderMessage, id: string, keyboard: boolean, origin?: HTMLButtonElement) => {
     if (!isCurrentSource() || resettingDiscussion) return;
     stopNavigation();
     manual.current = false;
@@ -1104,6 +1119,13 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
                   key={message.messageId}
                   message={message}
                   markdown={text}
+                  host={host}
+                  evidenceNumbers={message.visual ? Object.fromEntries(refs.filter(r => r.bundleVersion === document?.bundleVersion
+                    && r.relation === "supports").map(r => [r.evidenceId, r.displayNumber])) : undefined}
+                  visualScope={visible && (wide || mobile === "chat") && !resettingDiscussion && view.answerVisualsEnabled && document && view.discussionId
+                    && message.visual && message.sourceId === sourceId && message.discussionId === view.discussionId
+                    && message.answerRevision && refs.length ? { sourceId, bundleVersion: document.bundleVersion,
+                      discussionId: view.discussionId, messageId: message.messageId, answerRevision: message.answerRevision } : undefined}
                   isSelected={selected?.messageId === message.messageId}
                   activeCitation={answerTarget?.messageId === message.messageId ? answerTarget.evidenceId : undefined}
                   onSelect={handleSelectMessage}

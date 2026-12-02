@@ -137,6 +137,9 @@ importers:
 
   ui/packages/reader-ui:
     dependencies:
+      '@focus/answer-visual':
+        specifier: workspace:*
+        version: link:../answer-visual
       '@focus/reader-contracts':
         specifier: workspace:*
         version: link:../reader-contracts

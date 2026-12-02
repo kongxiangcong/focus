@@ -5,27 +5,31 @@ import { useDisplayed } from "./VisualBlocks";
 type FigureProps<T extends Block["type"]> = {
   block: Extract<Block, { type: T }>;
   language: string;
+  evidenceNumbers?: Readonly<Record<string, number>>;
   onEvidence?: (id: string) => void;
 };
 const colors = ["#3975b6", "#b35a24", "#418659", "#975aa7"];
 function Citation({
   id,
+  evidenceNumbers,
   onEvidence,
 }: {
   id: string;
+  evidenceNumbers?: Readonly<Record<string, number>>;
   onEvidence?: (id: string) => void;
 }) {
   return onEvidence ? (
     <button type="button" onClick={() => onEvidence(id)}>
-      [{id}]
+      [{evidenceNumbers?.[id] ?? id}]
     </button>
   ) : (
-    <span>[{id}]</span>
+    <span>[{evidenceNumbers?.[id] ?? id}]</span>
   );
 }
 export function ChartFigure({
   block,
   language,
+  evidenceNumbers,
   onEvidence,
 }: FigureProps<"chart">) {
   const zh = language.startsWith("zh");
@@ -146,7 +150,7 @@ export function ChartFigure({
                 <td>{series.name}</td>
                 <td>{point.value ?? "—"}</td>
                 <td>
-                  <Citation id={point.evidenceId} onEvidence={onEvidence} />
+                  <Citation id={point.evidenceId} evidenceNumbers={evidenceNumbers} onEvidence={onEvidence} />
                 </td>
               </tr>
             )),
@@ -162,6 +166,7 @@ export function ChartFigure({
 export function FlowFigure({
   block,
   language,
+  evidenceNumbers,
   onEvidence,
 }: FigureProps<"flow">) {
   const arrow = useId();
@@ -241,7 +246,7 @@ export function FlowFigure({
           <li key={i}>
             {block.nodes[index.get(edge.from)!].label} →{" "}
             {block.nodes[index.get(edge.to)!].label} · {edge.relation}{" "}
-            <Citation id={edge.evidenceId} onEvidence={onEvidence} />
+            <Citation id={edge.evidenceId} evidenceNumbers={evidenceNumbers} onEvidence={onEvidence} />
           </li>
         ))}
       </ul>

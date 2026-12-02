@@ -18,11 +18,13 @@ export interface AnswerVisualProps {
   scope: AnswerVisualScope;
   children?: ReactNode;
   language?: string;
+  evidenceNumbers?: Readonly<Record<string, number>>;
+  onFailure?: () => void;
   onEvidence?: (id: string) => void;
   onDisplayed?: (item: DisplayedVisual) => void;
 }
 class VisualBoundary extends Component<
-  { children: ReactNode; visual: unknown },
+  { children: ReactNode; visual: unknown; onFailure?: () => void },
   { failed: boolean; visual: unknown }
 > {
   state = { failed: false, visual: this.props.visual };
@@ -33,6 +35,9 @@ class VisualBoundary extends Component<
     return props.visual !== state.visual
       ? { failed: false, visual: props.visual }
       : null;
+  }
+  componentDidCatch() {
+    this.props.onFailure?.();
   }
   static getDerivedStateFromError() {
     return { failed: true };
@@ -46,7 +51,7 @@ export function AnswerVisual({ children, ...props }: AnswerVisualProps) {
     <>
       {children}
       {props.visual != null && (
-        <VisualBoundary visual={props.visual}>
+        <VisualBoundary visual={props.visual} onFailure={props.onFailure}>
           <Suspense fallback={null}>
             <VisualBlocks {...props} />
           </Suspense>

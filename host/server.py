@@ -466,6 +466,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, data, content_type=content_type,
                            headers=headers)
                 return
+            elif method == 'POST' and len(parts) == 2 and parts[1] == 'visual-displayed':
+                result = service.acknowledge_visual(source_id, self._body())
             elif method == 'POST' and len(parts) == 2 and parts[1] == 'discuss':
                 payload = self._body()
                 result = service.select_discussion_source(source_id, discussion_id=payload.get('discussionId'),

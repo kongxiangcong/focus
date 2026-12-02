@@ -81,7 +81,7 @@ const schema = z
       new Set(value.blocks.map((b) => b.id)).size === value.blocks.length,
   );
 export type Block = z.infer<typeof chart> | z.infer<typeof flow>;
-export function readVisual(input: unknown, scope: AnswerVisualScope) {
+export function readVisual(input: unknown, scope: AnswerVisualScope, evidenceNumbers?: Readonly<Record<string, number>>) {
   const encoded = JSON.stringify(input);
   if (!encoded || new TextEncoder().encode(encoded).length > 16384) return null;
   const result = schema.safeParse(input);
@@ -94,5 +94,9 @@ export function readVisual(input: unknown, scope: AnswerVisualScope) {
     "answerRevision",
   ] as const)
     if (result.data[key] !== scope[key]) return null;
+  if (evidenceNumbers && result.data.blocks.some(block => {
+    const items = block.type === "chart" ? block.series.flatMap(s => s.points) : block.edges;
+    return items.some(item => !Object.hasOwn(evidenceNumbers, item.evidenceId));
+  })) return null;
   return result.data;
 }

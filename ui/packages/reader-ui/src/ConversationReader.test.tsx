@@ -326,3 +326,24 @@ it("returns from a shared source block to the selected answer and the exact orig
   expect(secondOccurrence).toHaveFocus();
   expect(screen.queryByRole("dialog", { name: "选择回答" })).not.toBeInTheDocument();
 });
+
+it("appends a verified answer figure, reports display, keeps scroll and hides it when the feature is disabled", async () => {
+  const body = answer([first]);
+  const report = vi.fn().mockResolvedValue(readerSuccess(body));
+  const app = setup(body, { acknowledgeVisual: report });
+  await screen.findByText("Claim");
+  const visual = { sourceId: "paper", bundleVersion: "v1", discussionId: "discussion", messageId: "answer",
+    answerRevision: "r1", schemaVersion: 1, blocks: [{ id: "flow", type: "flow", title: "Method", arrowMeaning: "feeds",
+      nodes: [{ id: "a", label: "A" }, { id: "b", label: "B" }], edges: [{ from: "a", to: "b", relation: "feeds", evidenceId: first.evidenceId }] }] };
+  const enabled = { ...body, revision: 4, answerVisualsEnabled: true, conversation: [{ ...body.conversation[0], visual }] };
+  const pane = document.querySelector(".source-chat") as HTMLElement;
+  pane.scrollTop = 123;
+  app.emit(enabled);
+  expect(await screen.findByRole("figure")).toHaveTextContent("Method");
+  expect(report).toHaveBeenCalledWith({ sourceId: "paper", bundleVersion: "v1", discussionId: "discussion", messageId: "answer",
+    answerRevision: "r1", blockId: "flow", mode: "flow" });
+  expect(pane.scrollTop).toBe(123);
+  app.emit({ ...enabled, revision: 5, answerVisualsEnabled: false });
+  expect(screen.queryByRole("figure")).toBeNull();
+  expect(screen.getByText("Claim")).toBeVisible();
+});

@@ -26,12 +26,14 @@ function Figure({ encoded, kind }: { encoded: string; kind: Block["type"] }) {
     <ChartFigure
       block={block}
       language={language}
+      evidenceNumbers={props.evidenceNumbers}
       onEvidence={props.onEvidence}
     />
   ) : (
     <FlowFigure
       block={block}
       language={language}
+      evidenceNumbers={props.evidenceNumbers}
       onEvidence={props.onEvidence}
     />
   );
@@ -119,13 +121,17 @@ export function useDisplayed(blockId: string, mode: DisplayedVisual["mode"]) {
 }
 export default function VisualBlocks(props: AnswerVisualProps) {
   const data = useMemo(
-    () => readVisual(props.visual, props.scope),
-    [props.visual, props.scope],
+    () => readVisual(props.visual, props.scope, props.evidenceNumbers),
+    [props.visual, props.scope, props.evidenceNumbers],
   );
   const source = useMemo(
     () => (data?.blocks.length ? compile(data.blocks) : null),
     [data],
   );
+  const failure = useRef(props.onFailure);
+  failure.current = props.onFailure;
+  const invalid = !data || (!!data.blocks.length && !source);
+  useEffect(() => { if (invalid) failure.current?.(); }, [invalid, props.scope.answerRevision]);
   return source && data ? (
     <Context.Provider value={{ props, blocks: data.blocks }}>
       <Renderer library={library} isStreaming={false} response={source} />

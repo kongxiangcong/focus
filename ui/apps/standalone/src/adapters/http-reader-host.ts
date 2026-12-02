@@ -23,6 +23,7 @@ import { createReaderId, readerFailure, type CreateSourceNoteInput, type CreateH
   type ArticleOverview,
   type SendReaderMessageInput,
   type SourceNoteRequestResult,
+  type VisualDisplayReport,
   type WorkbenchSourceSelection,
 } from "@focus/reader-contracts";
 
@@ -468,6 +469,12 @@ export class HttpReaderHost implements ReaderHost {
   cancelPreparation(sourceId: string, requestId = createReaderId()): Promise<ReaderHostResult<ReadingWindow>> {
     return this.request(`/library/sources/${encodeURIComponent(sourceId)}/preparation/cancel`,
       { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId }) });
+  }
+
+  acknowledgeVisual({ sourceId, ...input }: VisualDisplayReport): Promise<ReaderHostResult<ReadingWindow>> {
+    return this.request(`/library/sources/${encodeURIComponent(sourceId)}/visual-displayed`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
+    });
   }
 
   selectDiscussionSource(sourceId: string, discussionId?: string, selection?: WorkbenchSourceSelection): Promise<ReaderHostResult<ReadingWindow>> {

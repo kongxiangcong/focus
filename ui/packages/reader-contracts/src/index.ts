@@ -78,7 +78,18 @@ export interface BlogStatus {
 
 export type ReaderMessageRole = "user" | "assistant";
 
+export interface VisualDisplayReport {
+  sourceId: string;
+  discussionId: string;
+  bundleVersion: string;
+  messageId: string;
+  answerRevision: string;
+  blockId: string;
+  mode: "chart" | "table" | "flow" | "edges" | "error";
+}
+
 export interface ReaderMessage {
+  visual?: unknown;
   evidence?: readonly ValidatedAnswerEvidence[];
   answerRevision?: string;
   discussionId?: string | null;
@@ -221,6 +232,7 @@ export interface ActiveStatusItem {
 }
 
 export interface ReadingWindow {
+  answerVisualsEnabled?: boolean;
   readingVersion?: number | null;
   sourceBundleVersion?: string | null;
   sourceGeneration?: number;
@@ -590,6 +602,7 @@ export interface ReaderHost {
   dismissPreparation?(sourceId: string, attempt: string): Promise<ReaderHostResult<ReadingWindow>>;
   resumePreparation?(sourceId: string, requestId: string): Promise<ReaderHostResult<ReadingWindow>>;
   cancelPreparation?(sourceId: string): Promise<ReaderHostResult<ReadingWindow>>;
+  acknowledgeVisual?(input: VisualDisplayReport): Promise<ReaderHostResult<ReadingWindow>>;
   selectDiscussionSource?(sourceId: string, discussionId?: string, selection?: WorkbenchSourceSelection): Promise<ReaderHostResult<ReadingWindow>>;
   changeSourceNote?(sourceId: string, noteId: string, operation: "edit" | "delete" | "undo",
     expectedRevision: number, requestId: string, content?: string, readingVersion?: number): Promise<ReaderHostResult<ReadingWindow>>;
