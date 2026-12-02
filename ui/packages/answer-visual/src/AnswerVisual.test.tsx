@@ -1,0 +1,116 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { AnswerVisual } from "./AnswerVisual";
+import { chart, flow, scope, record, special } from "./fixtures";
+
+afterEach(cleanup);
+
+it("shows the body immediately and renders exact labels, values and missing cells from OpenUI", async () => {
+  render(
+    <AnswerVisual visual={record([chart])} scope={scope}>
+      正文
+    </AnswerVisual>,
+  );
+  expect(screen.getByText("正文")).toBeTruthy();
+  const table = await screen.findByRole("table");
+  expect(table.textContent).toContain(special);
+  expect(within(table).getByText("92.10")).toBeTruthy();
+  expect(within(table).getByText("—")).toBeTruthy();
+});
+
+it("drops a record with unknown keys, malformed or oversize blocks, or another revision", async () => {
+  const { readVisual } = await import("./contract");
+  const invalid = [
+    { ...record([]), schemaVersion: 2 },
+    { ...record([chart]), answerRevision: "older" },
+    record([{ ...chart, action: "run" }]),
+    record([chart, chart, chart]),
+    record([{ ...chart, title: "中".repeat(81) }]),
+    record([{ ...chart, type: "html" }]),
+    record([{ ...chart, id: "x".repeat(16384) }]),
+    record([
+      {
+        ...chart,
+        series: [
+          { name: "A", points: Array(25).fill(chart.series[0].points[0]) },
+        ],
+      },
+    ]),
+  ];
+  for (const visual of invalid) expect(readVisual(visual, scope)).toBeNull();
+});
+
+it("displays the ordered chart and flow, reports their modes and navigates evidence", async () => {
+  const onEvidence = vi.fn(),
+    onDisplayed = vi.fn();
+  render(
+    <AnswerVisual
+      scope={scope}
+      visual={record([chart, flow])}
+      onEvidence={onEvidence}
+      onDisplayed={onDisplayed}
+    />,
+  );
+  const figures = await screen.findAllByRole("figure");
+  expect(
+    figures.map((f) => f.querySelector("figcaption")?.textContent),
+  ).toEqual(["准确率", "处理流程"]);
+  expect(
+    within(figures[1]).getByRole("list", { name: "有向边" }).children,
+  ).toHaveLength(4);
+  fireEvent.click(within(figures[1]).getByRole("button", { name: "[e4]" }));
+  expect(onEvidence).toHaveBeenCalledWith("e4");
+  expect(onDisplayed.mock.calls.map((call) => call[0])).toEqual([
+    { blockId: "accuracy", answerRevision: "r1", mode: "chart" },
+    { blockId: "pipeline", answerRevision: "r1", mode: "flow" },
+  ]);
+});
+it("keeps gaps in line series and falls back to a table for long labels", async () => {
+  const { rerender, container } = render(
+    <AnswerVisual
+      scope={scope}
+      visual={record([{ ...chart, chartType: "line" }])}
+    />,
+  );
+  await screen.findByRole("table");
+  expect(container.querySelectorAll(".visual-chart circle")).toHaveLength(2);
+  expect(container.querySelectorAll(".visual-chart g line")).toHaveLength(0);
+  const long = "方法".repeat(36);
+  rerender(
+    <AnswerVisual
+      scope={scope}
+      visual={record([
+        {
+          ...chart,
+          series: [
+            {
+              name: "准确率",
+              points: [{ ...chart.series[0].points[0], method: long }],
+            },
+          ],
+        },
+      ])}
+    />,
+  );
+  expect(await screen.findByText(long)).toBeTruthy();
+  expect(container.querySelector(".visual-chart")).toBeNull();
+});
+
+it("keeps the body on serialization failure and recovers on the next record", async () => {
+  const broken:unknown[]=[];
+  broken.push(broken);
+  const onCaughtError=vi.fn();
+  const {rerender}=render(<AnswerVisual scope={scope} visual={broken}>原正文</AnswerVisual>,{onCaughtError});
+  const {waitFor}=await import("@testing-library/react");
+  await waitFor(()=>expect(onCaughtError).toHaveBeenCalled());
+  expect(screen.getByText("原正文")).toBeTruthy();
+  expect(screen.queryByRole("figure")).toBeNull();
+  rerender(<AnswerVisual scope={scope} visual={record([flow])}>原正文</AnswerVisual>);
+  expect(await screen.findByRole("figure")).toBeTruthy();
+});

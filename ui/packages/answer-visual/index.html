@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>可视化回答样例</title>
+    <style>
+      body {
+        font: 16px/1.6 system-ui;
+        max-width: 31rem;
+        margin: 1rem auto;
+        padding: 0 1rem;
+      }
+      nav {
+        display: flex;
+        gap: 0.7rem;
+        flex-wrap: wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <nav aria-label="样例">
+      <a href="#bar">柱状</a><a href="#line">折线</a><a href="#flow">流程</a
+      ><a href="#pair">双图</a><a href="#empty">正文</a>
+    </nav>
+    <main id="root"></main>
+    <script type="module" src="/probe.tsx"></script>
+  </body>
+</html>
