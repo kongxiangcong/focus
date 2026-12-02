@@ -466,6 +466,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, data, content_type=content_type,
                            headers=headers)
                 return
+            elif method == 'POST' and len(parts) == 2 and parts[1] == 'chunk-visual':
+                result = service.request_chunk_visual(source_id, self._body())
             elif method == 'POST' and len(parts) == 2 and parts[1] == 'visual-displayed':
                 result = service.acknowledge_visual(source_id, self._body())
             elif method == 'POST' and len(parts) == 2 and parts[1] == 'discuss':

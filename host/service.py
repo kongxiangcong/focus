@@ -33,6 +33,8 @@ from core.source_reading import SourceReading
 from .candidates import CandidateTurns
 from .answer_visual import displayed_summary, text_only, VisualRejected
 from .visual_tasks import VisualTasks
+from .chunk_visual import chunk_scope, chunk_inputs, visual_path, cached_visual
+from core.workspace_documents import write_document
 from .ingestion_inspector import IngestionInspector
 from .configuration import BackendBusyError, UserSettings
 from core.workspace_lifecycle import WorkspaceLease, create_workspace
@@ -110,6 +112,7 @@ class HostService:
         self._active_invocation = None
         self.setup = BackendSetup(registry=self.registry, verification=verification)
         self.visual_tasks = VisualTasks(self.lock, self._build_backend)
+        self.chunk_visual_request = None
         self.discussion_summaries = CandidateTurns(self._build_backend)
         self.ingestion_inspector = IngestionInspector(self._build_backend, admission=self._foreground_ai_operation,
                                                       guarded_factory=True)
@@ -369,6 +372,24 @@ class HostService:
             if not self.visual_tasks.enabled:
                 message.pop('visual', None)
         version = window['readingVersion']
+        if self.visual_tasks.enabled and note_source:
+            plan = selected_state.get('sources', {}).get(note_source, {}).get('current_plan_id')
+            projected_visuals = {}
+            for chunk in [window['current'], window['navigationCurrent'], *window['history'],
+                          *(e['chunk'] for e in window['timeline'] if e['kind'] == 'reading')]:
+                if not chunk or chunk['planId'] != plan or chunk['sourceId'] != note_source:
+                    continue
+                scope = chunk_scope(chunk, version)
+                if scope:
+                    chunk['answerRevision'] = scope['answerRevision']
+                    key = (chunk['chunkId'], scope['answerRevision'])
+                    if key not in projected_visuals:
+                        path = visual_path(self.workspace, chunk, version)
+                        projected_visuals[key] = self._memo_disk(('reading_visual', str(path), key), self._path_stamp(path),
+                            lambda: cached_visual(path, scope))
+                    fields = projected_visuals[key]
+                    if fields and fields['visual'].get('blocks'):
+                        chunk.update(fields)
         window['sourceNotes'] = self.source_notes.list(note_source, include_deleted=True, reading_version=version) if note_source else []
         window['noteClearVersion'] = self.source_notes.generation(note_source) if note_source else 0
         window['sourceHighlights'] = self.source_highlights.list(note_source, include_deleted=True, reading_version=version) if note_source else []
@@ -2712,6 +2733,64 @@ class HostService:
                 self._publish_snapshot_locked()
 
         return self.visual_tasks.start(('discussion', scope['discussionId'], scope['messageId']), inputs, publish)
+
+    def request_chunk_visual(self, source_id, payload):
+        # A view requests just its selected, already rendered passage. Snapshot polling never schedules work.
+        with self.lock:
+            if not self.visual_tasks.enabled:
+                return None
+            version = payload.get('readingVersion')
+            state = _read_document(self.workspace / 'state.json')
+            if (type(version) is not int or selected_version(state, source_id) != version
+                    or state.get('current_source_id') != source_id
+                    or self.state.get('discussionSourceId') not in (None, source_id)
+                    or not self.state['displayReading'] or not has_started_reading(state['sources'].get(source_id, {}))):
+                return None
+            try:
+                reviewed = self.reading_app.review(source_id=source_id, plan_id=payload.get('planId'), chunk_id=payload.get('chunkId'))
+            except WorkspaceError:
+                return None
+            chunk = self.core.project_chunk(reviewed)
+            scope = chunk_scope(chunk, version)
+            if not scope or scope['answerRevision'] != payload.get('answerRevision'):
+                return None
+            session = self.state['sessionId']
+            selection = (session, state.get('reading_revision', 0), tuple(scope.values()))
+            if selection == self.chunk_visual_request:
+                return None
+            self.chunk_visual_request = selection
+            key = ('reading',)
+            self.visual_tasks.cancel(key)
+            path = visual_path(self.workspace, chunk, version)
+            if cached_visual(path, scope) is not None:
+                return None
+            refs = {}
+            def inputs():
+                bundle = _source_bundle_at_version(self.workspace / 'sources' / source_id, scope['bundleVersion'])
+                arguments = chunk_inputs(chunk, scope, SourceBlocks(bundle))
+                refs.update({r['evidenceId']: dict(line=r['sourceLines'][0], quote=r['quote']['exact']) for r in arguments['evidence']})
+                return arguments
+
+            def publish(record):
+                current = _read_document(self.workspace / 'state.json')
+                if (self.chunk_visual_request != selection or self.state['sessionId'] != session
+                        or current.get('current_source_id') != source_id or current.get('reading_revision', 0) != selection[1]
+                        or self.state.get('discussionSourceId') not in (None, source_id)
+                        or selected_version(current, source_id) != version
+                        or current['sources'][source_id].get('current_plan_id') != chunk['planId']
+                        or chunk_scope(self.core.reference(chunk), version) != scope):
+                    raise VisualRejected('scope')
+                used = {p['evidenceId'] for block in record['blocks'] for p in
+                        (block['edges'] if block['type'] == 'flow' else [p for s in block['series'] for p in s['points']])}
+                try:
+                    write_document(path, dict(visual=record, visualEvidence={k: r for k, r in refs.items() if k in used}))
+                except OSError:
+                    raise VisualRejected('storage') from None
+                if record['blocks']:
+                    self._publish_snapshot_locked()
+
+            self.visual_tasks.start(key, inputs, publish)
+            return None
 
     def acknowledge_visual(self, source, payload):
         with self.lock:

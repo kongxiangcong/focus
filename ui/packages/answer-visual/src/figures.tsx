@@ -44,14 +44,15 @@ export function ChartFigure({
   const range = high - low || 1;
   const graph =
     labels.length <= 8 &&
-    labels.every((v) => Array.from(v).length <= 20) &&
     block.series.length <= colors.length &&
     Number.isFinite(range) &&
     values.every(Number.isFinite);
   useDisplayed(block.id, graph ? "chart" : "table");
   const y = (n: number) => 104 - 88 * ((n - low) / range);
-  const slot = 280 / labels.length;
-  const x = (i: number) => 20 + slot * (i + 0.5);
+  const ticks = [...new Set([low, 0, high])];
+  const tickLabel = (v: number) => Math.abs(v) >= 10000 || (v !== 0 && Math.abs(v) < 0.01) ? v.toExponential(1) : String(Number(v.toPrecision(4)));
+  const slot = 246 / labels.length;
+  const x = (i: number) => 60 + slot * (i + 0.5);
   return (
     <figure>
       <figcaption>{block.title}</figcaption>
@@ -73,7 +74,10 @@ export function ChartFigure({
             viewBox="0 0 320 130"
             aria-hidden="true"
           >
-            <line x1="14" y1={y(0)} x2="306" y2={y(0)} stroke="currentColor" />
+            {ticks.map(tick => <g key={tick}>
+              <line x1="60" y1={y(tick)} x2="306" y2={y(tick)} stroke="currentColor" opacity={tick === 0 ? 0.65 : 0.25} />
+              <text x="55" y={y(tick) + 4} textAnchor="end">{tickLabel(tick)}</text>
+            </g>)}
             {block.series.map((series, j) => {
               let previous: { x: number; y: number } | null = null;
               return labels.map((label, i) => {
@@ -163,6 +167,23 @@ export function ChartFigure({
     </figure>
   );
 }
+// Wrap at word boundaries, including labels with no spaces. Leave room for wide glyphs.
+function wrapNodeLabel(label: string) {
+  const lines: string[] = [];
+  const width = (s: string) => Array.from(s).reduce((n, c) => n + (c.codePointAt(0)! > 255 ? 2 : 1), 0);
+  let line = "";
+  for (const word of label.split(/\s+/)) {
+    if (line && width(line + " " + word) > 22) { lines.push(line); line = ""; }
+    if (line) line += " ";
+    for (const char of word) {
+      if (width(line + char) > 22) { lines.push(line); line = ""; }
+      line += char;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
 export function FlowFigure({
   block,
   language,
@@ -173,12 +194,16 @@ export function FlowFigure({
   const zh = language.startsWith("zh");
   const graph =
     block.nodes.length <= 6 &&
-    block.nodes.every((n) => Array.from(n.label).length <= 5) &&
+    block.edges.length <= 8 &&
     block.edges.every((e) => e.from !== e.to);
   useDisplayed(block.id, graph ? "flow" : "edges");
-  const coordinates = block.nodes.map((_, i) => {
-    const angle = (i / block.nodes.length) * Math.PI * 2 - Math.PI / 2;
-    return { x: 150 + 100 * Math.cos(angle), y: 83 + 62 * Math.sin(angle) };
+  let height = 8;
+  const boxes = block.nodes.map(node => {
+    const lines = wrapNodeLabel(node.label);
+    const top = height;
+    const bottom = top + 20 + lines.length * 17;
+    height = bottom + 28;
+    return { lines, top, bottom, center: (top + bottom) / 2 };
   });
   const index = new Map(block.nodes.map((node, i) => [node.id, i]));
   return (
@@ -186,7 +211,7 @@ export function FlowFigure({
       <figcaption>{block.title}</figcaption>
       <p>{block.arrowMeaning}</p>
       {graph && (
-        <svg className="visual-flow" viewBox="0 0 300 180" aria-hidden="true">
+        <svg className="visual-flow" viewBox={`0 0 300 ${height - 20}`} aria-hidden="true">
           <defs>
             <marker
               id={arrow}
@@ -201,37 +226,21 @@ export function FlowFigure({
             </marker>
           </defs>
           {block.edges.map((edge, i) => {
-            const a = coordinates[index.get(edge.from)!],
-              b = coordinates[index.get(edge.to)!];
-            const dx = b.x - a.x,
-              dy = b.y - a.y,
-              len = Math.hypot(dx, dy);
-            return (
-              <line
-                key={i}
-                x1={a.x + (15 * dx) / len}
-                y1={a.y + (15 * dy) / len}
-                x2={b.x - (16 * dx) / len}
-                y2={b.y - (16 * dy) / len}
-                stroke="currentColor"
-                markerEnd={"url(#" + arrow + ")"}
-              />
-            );
+            const from = index.get(edge.from)!;
+            const to = index.get(edge.to)!;
+            const a = boxes[from], b = boxes[to];
+            const side = to > from ? 244 : 56;
+            const lane = side + (to > from ? 1 : -1) * (10 + 5 * i);
+            const path = to === from + 1
+              ? `M150 ${a.bottom} V${b.top - 2}`
+              : `M${side} ${a.center} H${lane} V${b.center} H${side + (to > from ? 2 : -2)}`;
+            return <path key={i} d={path} fill="none" stroke="currentColor" markerEnd={`url(#${arrow})`} />;
           })}
-          {coordinates.map(({ x, y }, i) => (
-            <g key={i}>
-              <circle cx={x} cy={y} r="13" fill="none" stroke="currentColor" />
-              <text x={x} y={y + 4} textAnchor="middle">
-                {i + 1}
-              </text>
-              <text
-                x={x}
-                y={y + 26}
-                textAnchor="middle"
-                className="visual-node-label"
-              >
-                {block.nodes[i].label}
-              </text>
+          {boxes.map(({ lines, top, bottom }, i) => (
+            <g key={block.nodes[i].id}>
+              <rect x="56" y={top} width="188" height={bottom - top} rx="6" fill="none" stroke="currentColor" />
+              <text x="150" textAnchor="middle">{lines.map((line, j) =>
+                <tspan key={j} x="150" y={top + 22 + 17 * j}>{line}</tspan>)}</text>
             </g>
           ))}
         </svg>

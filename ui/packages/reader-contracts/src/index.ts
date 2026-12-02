@@ -30,6 +30,9 @@ export interface GlossaryTerm {
 }
 
 export interface ReaderChunk {
+  answerRevision?: string;
+  visual?: unknown;
+  visualEvidence?: Readonly<Record<string, { line: number; quote: string }>>;
   bundleVersion?: string;
   sourceId: string;
   planId: string;
@@ -602,6 +605,7 @@ export interface ReaderHost {
   dismissPreparation?(sourceId: string, attempt: string): Promise<ReaderHostResult<ReadingWindow>>;
   resumePreparation?(sourceId: string, requestId: string): Promise<ReaderHostResult<ReadingWindow>>;
   cancelPreparation?(sourceId: string): Promise<ReaderHostResult<ReadingWindow>>;
+  requestChunkVisual?(sourceId: string, input: { planId: string; chunkId: string; readingVersion: number; answerRevision: string }): Promise<void>;
   acknowledgeVisual?(input: VisualDisplayReport): Promise<ReaderHostResult<ReadingWindow>>;
   selectDiscussionSource?(sourceId: string, discussionId?: string, selection?: WorkbenchSourceSelection): Promise<ReaderHostResult<ReadingWindow>>;
   changeSourceNote?(sourceId: string, noteId: string, operation: "edit" | "delete" | "undo",

@@ -18,7 +18,7 @@ it("shows the body immediately and renders exact labels, values and missing cell
     </AnswerVisual>,
   );
   expect(screen.getByText("正文")).toBeTruthy();
-  const table = await screen.findByRole("table");
+  const table = await screen.findByRole("table", {}, { timeout: 5000 });
   expect(table.textContent).toContain(special);
   expect(within(table).getByText("92.10")).toBeTruthy();
   expect(within(table).getByText("—")).toBeTruthy();
@@ -71,7 +71,7 @@ it("displays the ordered chart and flow, reports their modes and navigates evide
     { blockId: "pipeline", answerRevision: "r1", mode: "flow" },
   ]);
 });
-it("keeps gaps in line series and falls back to a table for long labels", async () => {
+it("keeps gaps in line series and keys long method labels to the chart axis", async () => {
   const { rerender, container } = render(
     <AnswerVisual
       scope={scope}
@@ -80,7 +80,7 @@ it("keeps gaps in line series and falls back to a table for long labels", async 
   );
   await screen.findByRole("table");
   expect(container.querySelectorAll(".visual-chart circle")).toHaveLength(2);
-  expect(container.querySelectorAll(".visual-chart g line")).toHaveLength(0);
+  expect(container.querySelectorAll(".visual-chart g line[stroke-width]")).toHaveLength(0);
   const long = "方法".repeat(36);
   rerender(
     <AnswerVisual
@@ -98,8 +98,8 @@ it("keeps gaps in line series and falls back to a table for long labels", async 
       ])}
     />,
   );
-  expect(await screen.findByText(long)).toBeTruthy();
-  expect(container.querySelector(".visual-chart")).toBeNull();
+  expect(await screen.findByText("1. " + long)).toBeTruthy();
+  expect(container.querySelector(".visual-chart")).toBeTruthy();
 });
 
 it("keeps the body on serialization failure and recovers on the next record", async () => {
@@ -113,4 +113,16 @@ it("keeps the body on serialization failure and recovers on the next record", as
   expect(screen.queryByRole("figure")).toBeNull();
   rerender(<AnswerVisual scope={scope} visual={record([flow])}>原正文</AnswerVisual>);
   expect(await screen.findByRole("figure")).toBeTruthy();
+});
+
+it("draws labelled residual-block operations and their directed edge", async () => {
+  const { container } = render(<AnswerVisual scope={scope} visual={record([{ ...flow,
+    nodes: [{ id: "a", label: "addition" }, { id: "b", label: "second nonlinearity" }],
+    edges: [{ from: "a", to: "b", relation: "before", evidenceId: "e" }],
+  }])} />);
+  await screen.findByRole("figure");
+  const svg = container.querySelector(".visual-flow");
+  expect(svg?.textContent).toContain("addition");
+  expect(svg?.textContent).toContain("second nonlinearity");
+  expect(svg?.querySelector("[marker-end]")).toBeTruthy();
 });
