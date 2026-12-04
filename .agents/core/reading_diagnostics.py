@@ -14,7 +14,9 @@ def preparation_diagnostics(run):
     scope = {key: run.get(key) for key in ('source_id', 'bundle', 'reading_version')}
     findings = []
     check = run.get('check') or {}
-    repairs = run.get('translation_repairs', {})
+    repairs = {key: progress for key, progress in run.get('translation_repairs', {}).items()
+               if not progress.get('segment_id')}
+    repairs.update(run.get('translation_segment_repairs', {}))
     for severity in SEVERITIES:
         for chunk_id, issues in check.get(severity, {}).items():
             for issue in issues:

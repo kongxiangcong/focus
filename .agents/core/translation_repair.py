@@ -26,7 +26,9 @@ def _progress(run, chunk, issue, *, attempts, chunk_attempts, disposition, rejec
 
 def _set_progress(run, progress):
     run['translation_repair'] = progress
-    run.setdefault('translation_repairs', {})[progress.get('segment_id', progress['chunk_id'])] = progress
+    run.setdefault('translation_repairs', {})[progress['chunk_id']] = progress
+    if progress.get('segment_id'):
+        run.setdefault('translation_segment_repairs', {})[progress['segment_id']] = progress
 
 
 def reserve_repair(run, chunk, baseline, *, scope=None, issues=None):
