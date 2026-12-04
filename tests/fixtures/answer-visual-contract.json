@@ -1,0 +1,7 @@
+[
+  {"field":"title","value":"  \t\n","valid":false},
+  {"field":"id","value":"\u3000","valid":false},
+  {"field":"sourceId","value":" ","valid":false},
+  {"field":"title","value":"图 A 🚀","valid":true},
+  {"field":"title","value":"\uFEFF","valid":false}
+]

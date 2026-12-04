@@ -1,0 +1,167 @@
+[
+  {
+    "id": "Szegedy",
+    "title": "Going Deeper With Convolutions",
+    "publisher": "https://openaccess.thecvf.com/content_cvpr_2015/html/Szegedy_Going_Deeper_With_2015_CVPR_paper.html",
+    "pdf": "https://openaccess.thecvf.com/content_cvpr_2015/papers/Szegedy_Going_Deeper_With_2015_CVPR_paper.pdf",
+    "table": {
+      "number": 2,
+      "page": 7,
+      "citation": "https://openaccess.thecvf.com/content_cvpr_2015/papers/Szegedy_Going_Deeper_With_2015_CVPR_paper.pdf#page=7",
+      "rowHeader": "Team",
+      "metric": "Error (top-5)",
+      "unit": "%",
+      "condition": "ILSVRC 2014 classification test submissions with no external training data",
+      "cells": [
+        [
+          "VGG",
+          "7.32%"
+        ],
+        [
+          "GoogLeNet",
+          "6.67%"
+        ]
+      ]
+    },
+    "flow": {
+      "page": 3,
+      "citation": "https://openaccess.thecvf.com/content_cvpr_2015/papers/Szegedy_Going_Deeper_With_2015_CVPR_paper.pdf#page=3",
+      "from": "output filter banks",
+      "to": "next stage",
+      "relation": "concatenated as input",
+      "excerpt": "inputs/Szegedy.md"
+    }
+  },
+  {
+    "id": "He",
+    "title": "Deep Residual Learning for Image Recognition",
+    "publisher": "https://openaccess.thecvf.com/content_cvpr_2016/html/He_Deep_Residual_Learning_CVPR_2016_paper.html",
+    "pdf": "https://openaccess.thecvf.com/content_cvpr_2016/papers/He_Deep_Residual_Learning_CVPR_2016_paper.pdf",
+    "table": {
+      "number": 3,
+      "page": 6,
+      "citation": "https://openaccess.thecvf.com/content_cvpr_2016/papers/He_Deep_Residual_Learning_CVPR_2016_paper.pdf#page=6",
+      "rowHeader": "model",
+      "metric": "top-1 err.",
+      "unit": "%",
+      "condition": "ImageNet validation, 10-crop testing, option B projections for increasing dimensions",
+      "cells": [
+        [
+          "ResNet-50",
+          "22.85"
+        ],
+        [
+          "ResNet-101",
+          "21.75"
+        ]
+      ]
+    },
+    "flow": {
+      "page": 3,
+      "citation": "https://openaccess.thecvf.com/content_cvpr_2016/papers/He_Deep_Residual_Learning_CVPR_2016_paper.pdf#page=3",
+      "from": "element-wise addition",
+      "to": "second nonlinearity",
+      "relation": "precedes",
+      "excerpt": "inputs/He.md"
+    }
+  },
+  {
+    "id": "Hu",
+    "title": "Squeeze-and-Excitation Networks",
+    "publisher": "https://openaccess.thecvf.com/content_cvpr_2018/html/Hu_Squeeze-and-Excitation_Networks_CVPR_2018_paper.html",
+    "pdf": "https://openaccess.thecvf.com/content_cvpr_2018/papers/Hu_Squeeze-and-Excitation_Networks_CVPR_2018_paper.pdf",
+    "table": {
+      "number": 5,
+      "page": 7,
+      "citation": "https://openaccess.thecvf.com/content_cvpr_2018/papers/Hu_Squeeze-and-Excitation_Networks_CVPR_2018_paper.pdf#page=7",
+      "rowHeader": "",
+      "metric": "top-5 err.",
+      "unit": "%",
+      "condition": "Places365 validation, single crop",
+      "cells": [
+        [
+          "ResNet-152 (ours)",
+          "11.61"
+        ],
+        [
+          "SE-ResNet-152",
+          "11.01"
+        ]
+      ]
+    },
+    "flow": {
+      "page": 1,
+      "citation": "https://openaccess.thecvf.com/content_cvpr_2018/papers/Hu_Squeeze-and-Excitation_Networks_CVPR_2018_paper.pdf#page=1",
+      "from": "features U",
+      "to": "squeeze operation",
+      "relation": "are input to",
+      "excerpt": "inputs/Hu.md"
+    }
+  },
+  {
+    "id": "Sandler",
+    "title": "MobileNetV2: Inverted Residuals and Linear Bottlenecks",
+    "publisher": "https://openaccess.thecvf.com/content_cvpr_2018/html/Sandler_MobileNetV2_Inverted_Residuals_CVPR_2018_paper.html",
+    "pdf": "https://openaccess.thecvf.com/content_cvpr_2018/papers/Sandler_MobileNetV2_Inverted_Residuals_CVPR_2018_paper.pdf",
+    "table": {
+      "number": 4,
+      "page": 7,
+      "citation": "https://openaccess.thecvf.com/content_cvpr_2018/papers/Sandler_MobileNetV2_Inverted_Residuals_CVPR_2018_paper.pdf#page=7",
+      "rowHeader": "Network",
+      "metric": "CPU",
+      "unit": "ms",
+      "condition": "ImageNet classification inference using TF-Lite on one large core of Google Pixel 1",
+      "cells": [
+        [
+          "MobileNetV1",
+          "113ms"
+        ],
+        [
+          "MobileNetV2",
+          "75ms"
+        ]
+      ]
+    },
+    "flow": {
+      "page": 4,
+      "citation": "https://openaccess.thecvf.com/content_cvpr_2018/papers/Sandler_MobileNetV2_Inverted_Residuals_CVPR_2018_paper.pdf#page=4",
+      "from": "initial fully convolution layer",
+      "to": "19 residual bottleneck layers",
+      "relation": "feeds",
+      "excerpt": "inputs/Sandler.md"
+    }
+  },
+  {
+    "id": "Tan",
+    "title": "EfficientNet: Rethinking Model Scaling for Convolutional Neural Networks",
+    "publisher": "https://proceedings.mlr.press/v97/tan19a.html",
+    "pdf": "https://proceedings.mlr.press/v97/tan19a/tan19a.pdf",
+    "table": {
+      "number": 3,
+      "page": 6,
+      "citation": "https://proceedings.mlr.press/v97/tan19a/tan19a.pdf#page=6",
+      "rowHeader": "Model",
+      "metric": "Top-1 Acc.",
+      "unit": "%",
+      "condition": "ImageNet, MobileNetV1 scaling variants with 2.2B FLOPS",
+      "cells": [
+        [
+          "Scale MobileNetV1 by width (w=2)",
+          "74.2%"
+        ],
+        [
+          "Scale MobileNetV1 by resolution (r=2)",
+          "72.7%"
+        ]
+      ]
+    },
+    "flow": {
+      "page": 6,
+      "citation": "https://proceedings.mlr.press/v97/tan19a/tan19a.pdf#page=6",
+      "from": "EfficientNet-B0",
+      "to": "EfficientNet family",
+      "relation": "scaled to produce",
+      "excerpt": "inputs/Tan.md"
+    }
+  }
+]

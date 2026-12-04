@@ -42,11 +42,71 @@ class CandidateTurns:
     def run_structured_json(self, prompt, *, instructions, timeout, image=None):
         return self._run(prompt, instructions=instructions, timeout=timeout, tools=[], inspection=True, image=image)
 
+    def run_submission(self, prompt, *, instructions, tool, scope, timeout, cancelled=None, usage=None):
+        """Only a single tool submission may produce data. Bound setup and cleanup too."""
+        deadline = time.monotonic() + timeout
+        answers = []
+        usage = usage if usage is not None else {}
+        result = queue.Queue(maxsize=1)
+        expired = threading.Event()
+
+        def stopped():
+            return expired.is_set() or (cancelled and cancelled())
+
+        def submit(name, arguments):
+            if answers:
+                raise ValueError('Only one submission is accepted.')
+            answers.append(arguments)
+            result.put((arguments, None))
+            return {'accepted': True}
+
+        def expire():
+            expired.set()
+            self.cancel(scope=scope, immediate=True, background=True)
+
+        watchdog = threading.Timer(timeout, expire)
+        watchdog.daemon = True
+
+        def execute():
+            try:
+                self._run(prompt, instructions=instructions, timeout=timeout, tools=[tool], scope=scope,
+                          tool_handler=submit, cancelled=stopped, deadline=deadline, submission=True, usage=usage)
+                if len(answers) != 1:
+                    raise CandidateJSONError('Missing tool submission.')
+            except Exception as exc:
+                if not answers:
+                    result.put((None, exc))
+            finally:
+                watchdog.cancel()
+
+        watchdog.start()
+        threading.Thread(target=execute, daemon=True).start()
+        try:
+            while time.monotonic() < deadline:
+                if expired.is_set():
+                    raise TimeoutError('任务等待超时。')
+                if stopped():
+                    raise InterruptedError('任务已取消。')
+                try:
+                    value, error = result.get(timeout=max(.001, min(.1, deadline - time.monotonic())))
+                except queue.Empty:
+                    continue
+                if error:
+                    raise error
+                if time.monotonic() < deadline:
+                    return value, usage.get('totalTokens')
+            raise TimeoutError('任务等待超时。')
+        finally:
+            if not answers:
+                expire()
+            # The independently bounded tail can still receive native billing usage
+            # after the authoritative tool submission has reached the reader.
+
     def _run(self, prompt, *, instructions, timeout, tools, tool_handler=None, scope=None, cancelled=None,
-             inspection=False, image=None):
+             inspection=False, image=None, deadline=None, submission=False, usage=None):
         if cancelled and cancelled():
             raise InterruptedError('任务已取消。')
-        deadline = time.monotonic() + timeout if inspection else None
+        deadline = time.monotonic() + timeout if inspection else deadline
         with tempfile.TemporaryDirectory(prefix='focus-candidate-') as directory:
             backend = None
             attempt = _CandidateAttempt(scope)
@@ -62,13 +122,15 @@ class CandidateTurns:
 
             try:
                 factory_options = {}
-                if inspection and self.guarded_factory:
+                if deadline is not None and self.guarded_factory:
                     factory_options.update(deadline=deadline, cancelled=stopped.is_set, on_probe_backend=track)
                 backend = self.backend_factory(workspace=Path(directory), purpose='candidate', tools=tools,
                                                **factory_options)
                 track(backend)
+                if submission:
+                    backend.bounded_submission = True
                 options = {}
-                if inspection:
+                if deadline is not None:
                     backend.deadline = deadline
                     if time.monotonic() >= deadline:
                         raise TimeoutError('任务等待超时。')
@@ -107,6 +169,12 @@ class CandidateTurns:
                             backend.send({'id': event['id'], 'result': result})
                         else:
                             backend.send({'id': event['id'], 'error': {'message': 'Candidate tools are disabled.'}})
+                    elif method == 'usage' and usage is not None:
+                        count = params.get('totalTokens')
+                        if type(count) is int and count >= 0:
+                            usage['totalTokens'] = count
+                            if usage.get('observeTokens'):
+                                usage['observeTokens'](count)
                     elif method == 'message/delta':
                         key = params['itemId']
                         messages[key] = messages.get(key, '') + params.get('delta', '')
@@ -117,6 +185,8 @@ class CandidateTurns:
                     elif method == 'turn/completed':
                         if params.get('status') != 'completed':
                             raise BackendError(safe_backend_error(params.get('error')))
+                        if submission:
+                            return None, False
                         try:
                             raw = list(messages.values())[-1].strip() if messages else ''
                             fenced = re.fullmatch(r'```(?:json)?\s*\n(.*)\n```', raw, flags=re.S)

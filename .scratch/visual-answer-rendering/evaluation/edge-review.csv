@@ -1,0 +1,7 @@
+paper,source_node,target_node,relation,arrow_caption,excerpt_location,repetitions,publisher_page,reader_1,reader_2
+He,addition,second nonlinearity,after,箭头由先执行的操作指向后执行的操作,inputs/He.md:13,"0,1",https://openaccess.thecvf.com/content_cvpr_2016/papers/He_Deep_Residual_Learning_CVPR_2016_paper.pdf#page=3,,
+Hu,features U,squeeze operation,are first passed through,箭头由输入来源指向接收方,inputs/Hu.md:13,"0,2",https://openaccess.thecvf.com/content_cvpr_2018/papers/Hu_Squeeze-and-Excitation_Networks_CVPR_2018_paper.pdf#page=1,,
+Hu,features U,squeeze operation,first passed through,箭头由输入来源指向接收方,inputs/Hu.md:13,"1,3",https://openaccess.thecvf.com/content_cvpr_2018/papers/Hu_Squeeze-and-Excitation_Networks_CVPR_2018_paper.pdf#page=1,,
+Sandler,initial fully convolution layer with 32 filters,19 residual bottleneck layers,followed by,箭头由先执行的操作指向后执行的操作,inputs/Sandler.md:13,"0,1,2,3",https://openaccess.thecvf.com/content_cvpr_2018/papers/Sandler_MobileNetV2_Inverted_Residuals_CVPR_2018_paper.pdf#page=4,,
+Tan,EfficientNet-B0,All EfficientNet models,are scaled from,箭头由来源指向派生结果,inputs/Tan.md:13,0,https://proceedings.mlr.press/v97/tan19a/tan19a.pdf#page=6,,
+Tan,EfficientNet-B0,All EfficientNet models,scaled from,箭头由来源指向派生结果,inputs/Tan.md:13,"1,2",https://proceedings.mlr.press/v97/tan19a/tan19a.pdf#page=6,,

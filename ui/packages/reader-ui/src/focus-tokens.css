@@ -87,6 +87,12 @@
   --reader-error-bg:#fff7f7;
   --reader-success-bg:#f0fdf4;
   --reader-warning-bg:#fbf5ea;
+  --reader-series-1:#3975b6;
+  --reader-series-2:#a04a22;
+  --reader-series-3:#397349;
+  --reader-series-4:#895299;
+  --reader-touch-target:44px;
+  --reader-chart-label-size:12px;
   /* Boundaries */
   --reader-line:#b9bfc8;
   --reader-line-strong:#868e9a;
@@ -190,6 +196,10 @@
 }
 :root[data-theme=dark] {
   color-scheme:dark;
+  --reader-series-1:#8bbcff;
+  --reader-series-2:#ffaa72;
+  --reader-series-3:#86d59a;
+  --reader-series-4:#deb0ef;
   --reader-canvas:#161719;
   --reader-surface-1:#1d1f23;
   --reader-surface-2:#24272c;

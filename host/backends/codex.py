@@ -178,7 +178,8 @@ class CodexBackend(Backend):
         result = rpc.request('turn/start', {'threadId': self.thread_id, 'input': inputs,
                                                 'cwd': str(self.workspace),
                                                 'approvalPolicy': 'never' if self.purpose in ('connectivity', 'candidate', 'discussion', 'business') else self.approval_policy,
-                                                'sandboxPolicy': policy})
+                                                'sandboxPolicy': policy,
+                                                **({'effort': 'low'} if getattr(self, 'bounded_submission', False) else {})})
         with self._lifecycle_lock:
             if self.closed:
                 raise BackendError('任务已关闭。')
@@ -274,6 +275,8 @@ class CodexBackend(Backend):
             turn = params.get('turn', {})
             self.emit(TURN_COMPLETED, {'status': turn.get('status'),
                                        'error': safe_backend_error(turn['error']) if turn.get('error') else None})
+        elif method == 'thread/tokenUsage/updated' and self.purpose == 'candidate':
+            self.emit('usage', {'totalTokens': (params.get('tokenUsage', {}).get('total') or {}).get('totalTokens')})
         elif method == MESSAGE_DELTA or method == 'item/agentMessage/delta':
             self.emit(MESSAGE_DELTA, {'itemId': params['itemId'], 'delta': params.get('delta', '')})
         elif method in ('item/started', 'item/completed'):

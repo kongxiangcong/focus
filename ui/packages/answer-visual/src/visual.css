@@ -1,0 +1,71 @@
+.answer-figures {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+.answer-figures figure {
+  margin: 0.75rem 0;
+  min-width: 0;
+  max-width: 100%;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+.answer-figures figcaption {
+  font-weight: 650;
+}
+.answer-figures figure p {
+  margin: 0.35rem 0;
+}
+.answer-figures svg {
+  display: block;
+  width: 100%;
+  max-width: 34rem;
+}
+.answer-figures svg text {
+  fill: currentColor;
+  font-family: var(--reader-ui, inherit);
+  font-size: var(--reader-chart-label-size, 12px);
+}
+.answer-figures table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 0.9em;
+}
+.answer-figures th,
+.answer-figures td {
+  padding: 0.35em;
+  text-align: start;
+  vertical-align: top;
+  white-space: normal;
+  border-bottom: 1px solid var(--reader-line, currentColor);
+}
+.answer-figures figure button.visual-citation {
+  background: none;
+  color: inherit;
+  font: inherit;
+  border: 0;
+  min-inline-size: var(--reader-touch-target, 44px);
+  min-block-size: var(--reader-touch-target, 44px);
+  padding: 0.1em;
+  text-decoration: underline;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.answer-figures ul,
+.answer-figures ol {
+  padding-inline-start: 1.6em;
+}
+.answer-figures .visual-legend {
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75em;
+  list-style: none;
+}
+.visual-legend i {
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  margin-inline-end: 0.4em;
+}

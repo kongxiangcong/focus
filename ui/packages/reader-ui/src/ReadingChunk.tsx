@@ -1,3 +1,4 @@
+import { AnswerVisual } from "@focus/answer-visual";
 import { AssetInstanceContext } from "./asset-context";
 import { withAssetInstance } from "./figures";
 import type { AnnotationLayer, ReaderChunk, ReaderImage, ReaderMessage, SourceNote, ValidatedAnswerEvidence } from "@focus/reader-contracts";
@@ -10,7 +11,20 @@ import { chunkNoteMarks } from "./selected-source-note";
 
 export const chunkKey = (c: { sourceId: string; planId: string; chunkId: string }) => `${c.sourceId}/${c.planId}/${c.chunkId}`;
 
-export function ReadingChunk({ chunk, onReference, onFigure, onZoom, onLanguage, located, pending, fresh, onLayerChange, onMarks, sharedNotes, evidence = [], onEvidence, bodyRef, afterBody }: { chunk: ReaderChunk; onReference: (chunk: ReaderChunk) => void;
+function ChunkVisual({ chunk, version, language }: { chunk: ReaderChunk; version: number; language: string }) {
+  const [selected, setSelected] = useState<string>();
+  const scope = { sourceId: chunk.sourceId, bundleVersion: chunk.bundleVersion!, discussionId: `reading:${version}:${chunk.planId}`,
+    messageId: chunk.chunkId, answerRevision: chunk.answerRevision! };
+  const evidence = chunk.visualEvidence ?? {};
+  const numbers = Object.fromEntries(Object.keys(evidence).map((id, i) => [id, i + 1]));
+  const quote = selected && evidence[selected];
+  return <>
+    <AnswerVisual visual={chunk.visual} scope={scope} language={language} evidenceNumbers={numbers} onEvidence={setSelected} />
+    {quote && <blockquote aria-live="polite"><cite>原文 · L{quote.line}</cite><p>{quote.quote}</p></blockquote>}
+  </>;
+}
+
+export function ReadingChunk({ chunk, visualVersion, onReference, onFigure, onZoom, onLanguage, located, pending, fresh, onLayerChange, onMarks, sharedNotes, evidence = [], onEvidence, bodyRef, afterBody }: { chunk: ReaderChunk; visualVersion?: number; onReference: (chunk: ReaderChunk) => void;
   onZoom?: (figure: Figure, origin: HTMLElement) => void; onFigure?: (figure: Figure) => void; onLanguage?: (chunk: ReaderChunk, original: boolean) => void;
   located?: readonly Located[]; pending?: PendingAnnotation | null; fresh?: Record<string, ("hl" | "note")[]>;
   sharedNotes?: readonly SourceNote[];
@@ -43,6 +57,9 @@ export function ReadingChunk({ chunk, onReference, onFigure, onZoom, onLanguage,
     {preparing ? <p role="status">译文尚未准备完成，请打开材料继续准备。</p> : <>
       <MarkdownContent text={text} sourceId={chunk.sourceId} bundleVersion={chunk.bundleVersion} figures={figures} onFigure={onFigure} marks={marks} annotation={annotation} onAnnotations={reportMarks} bodyRef={bodyRef} />
       {afterBody}
+      {visualVersion != null && chunk.visual != null && chunk.answerRevision && chunk.bundleVersion &&
+        <ChunkVisual key={JSON.stringify([key, chunk.answerRevision, visualVersion])} chunk={chunk} version={visualVersion}
+          language={/[\u3400-\u9fff]/.test(text) ? "zh" : "en"} />}
     </>}
     {!preparing && onFigure && <div className="reader-thumbnail-strip">{figures.map(f => <div className="reader-thumbnail" key={f.id}>
       <button aria-label={`放大${f.label}`} onClick={e => onZoom?.(f, e.currentTarget)}><img src={withAssetInstance(f.src, instanceId)} alt={f.caption || f.label} width={92} height={58} loading="lazy" /></button>

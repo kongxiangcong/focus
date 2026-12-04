@@ -19,6 +19,9 @@ class SourceBlocks(MarkdownBlocks):
         self.sections = project_source_sections(ir) if ir is not None else None
         super().__init__(markdown, pdf=pdf, blocks=project_source_blocks(ir) if ir else None)
 
+    def page_line_spans(self):
+        return [(*self.line_span(*block['offsets']), block['page']) for block in (self.pdf or {}).get('blocks', [])]
+
     def block_ids_at(self, start, stop):
         if start >= stop:
             return []

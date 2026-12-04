@@ -243,7 +243,10 @@ class AcpBackend(Backend):
                     self._finish_thinking()
                     for item, text in messages.values():
                         self.emit(MESSAGE_COMPLETED, {'itemId': item, 'text': text})
-                    reason = event.get('result', {}).get('stopReason')
+                    response = event.get('result') or {}
+                    if self.purpose == 'candidate' and isinstance(response.get('usage'), dict):
+                        self.emit('usage', {'totalTokens': response['usage'].get('totalTokens')})
+                    reason = response.get('stopReason')
                     self._prompt_finished.set()
                     self._complete_prompt(reason)
                     return
