@@ -108,13 +108,13 @@ class TranslationIssue(WorkspaceError):
 
 
 class SourceTranslation:
-    def __init__(self, root, bundle, source_id, bundle_version, reading_version, *, source=None):
+    def __init__(self, root, bundle, source_id, bundle_version, reading_version, *, source=None, path=None):
         self.bundle = bundle
         self.source = source if source is not None else SourceBlocks(bundle)
         self.source_id = source_id
         self.bundle_version = bundle_version
         self.reading_version = reading_version
-        self.path = root / 'reading' / 'translations' / f'{reading_version}.json'
+        self.path = path if path is not None else root / 'reading' / 'translations' / f'{reading_version}.json'
         self.ends = [block['offsets'][1] for block in self.source.blocks]
 
     def result(self, status, segments=()):
@@ -178,9 +178,11 @@ class SourceTranslation:
         for segment in segments:
             self.validate_segment(segment, segment['text'])
 
-    def save(self, segments, *, run_id):
+    def save(self, segments, *, run_id, glossary_revision=None):
         self.validate_segments(segments)
         value = {'sourceId': self.source_id, 'preparationId': run_id, **self.result('ready', segments)}
+        if glossary_revision is not None:
+            value['glossaryRevision'] = glossary_revision
         _write_document(self.path, value)
         return value
 
@@ -210,18 +212,22 @@ class SourceTranslation:
         projection = self.project(segments, start, end)
         return projection[0] if projection is not None else None
 
+    def revised_segments(self, asset, segment_id, text):
+        target = next((segment for segment in asset['segments'] if segment['id'] == segment_id), None)
+        if target is None or target['granularity'] == 'source':
+            raise TranslationIssue('source_range', '修订须对应一个可翻译的原文译段。')
+        revised = dict(target)
+        self.add_candidates([revised], [{'id': segment_id, 'text': text}])
+        return [revised if segment['id'] == segment_id else segment for segment in asset['segments']]
+
     def project(self, segments, start, end):
         """Return the Chunk translation and each segment's offset within it."""
         pieces = []
         offsets = {}
         cursor = start
         length = 0
-        for segment in segments:
+        for segment in self.overlapping_segments(segments, start, end):
             first, last = segment['sourceOffsets']
-            if last <= start:
-                continue
-            if first >= end:
-                break
             # A new Plan can divide an existing translated segment. Keep its
             # whole text in every intersecting Chunk, with its original mapping.
             separator = self.source.markdown[cursor:first]
@@ -237,6 +243,15 @@ class SourceTranslation:
         text = ''.join(pieces)
         leading = len(text) - len(text.lstrip())
         return text.strip(), {segment_id: offset - leading for segment_id, offset in offsets.items()}
+
+    @staticmethod
+    def overlapping_segments(segments, start, end):
+        left = bisect_right(segments, start, key=lambda segment: segment['sourceOffsets'][1])
+        for index in range(left, len(segments)):
+            segment = segments[index]
+            if segment['sourceOffsets'][0] >= end:
+                break
+            yield segment
 
     def add_candidates(self, segments, candidates):
         if not isinstance(candidates, list) or len(candidates) != len(segments):

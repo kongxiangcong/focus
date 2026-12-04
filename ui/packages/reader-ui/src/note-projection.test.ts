@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { ReaderChunk, SourceNote } from "@focus/reader-contracts";
 import { projectSourceNotes } from "./note-projection";
+import { chunkNoteMarks, segmentNoteMarks } from "./selected-source-note";
 
 const chunk: ReaderChunk = { sourceId: "source", planId: "plan", chunkId: "one", index: 1, total: 2,
   bundleVersion: "v1", sourceLines: [1, 10], sourceMarkdown: "Text", sectionPath: [], translation: null, images: [], relevantGlossary: [], presentationStatus: "source-ready" as const };
@@ -37,4 +38,20 @@ it("projects discussion placement as small-chunk notes while excluding sentence 
   expect([...projectSourceNotes([placed], groups)]).toEqual([["second", [placed]]]);
   const sentence: SourceNote = { ...note, sentence: { planId: "plan", chunkId: "one", layer: "source", range: { start: 0, end: 4 }, quote: { exact: "Text", prefix: "", suffix: "" } } };
   expect(projectSourceNotes([sentence], groups).size).toBe(0);
+});
+
+it("projects selected notes by stable Segment and relocates the exact quote after a repair and replan", () => {
+  const selected: SourceNote = { ...note, selection: { layer: "translation", planId: "plan", bundleVersion: "v1",
+    readingVersion: 1, chunkIds: ["one"], ranges: [{ segmentId: "md-10-25", start: 2, end: 5, quote: "😀原句" }],
+    chunkRanges: [{ chunkId: "one", ranges: [{ start: 2, end: 5 }] }] } };
+  const revised = { id: "md-10-25", text: "更正前缀**😀原句**。" };
+  const rebuilt = { ...chunk, planId: "new", chunkId: "three", translation: `标题\n\n${revised.text}`,
+    translationProjection: { readingVersion: 1, segments: [{ id: revised.id, start: 4, end: 16 }] } };
+  const otherVersion = { ...rebuilt, translationProjection: { ...rebuilt.translationProjection, readingVersion: 2 } };
+  expect([...projectSourceNotes([selected], [{ id: "new", chunk: rebuilt }, { id: "other", chunk: otherVersion }])])
+    .toEqual([["new", [selected]]]);
+  expect(chunkNoteMarks(rebuilt, "translation", [selected])).toMatchObject([{ start: 7, end: 11 }]);
+  expect(segmentNoteMarks(revised, [selected])).toMatchObject([{ start: 4, end: 8 }]);
+  const ambiguous = { ...revised, text: "新句 **😀原句** 与 **😀原句**。" };
+  expect(segmentNoteMarks(ambiguous, [selected])).toEqual([]);
 });

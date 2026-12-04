@@ -28,9 +28,10 @@ def _set_progress(run, progress):
     run.setdefault('translation_repairs', {})[progress['chunk_id']] = progress
 
 
-def reserve_repair(run, chunk, baseline):
-    scope = repair_scope(run, chunk)
-    ledger = run.setdefault('repair_ledger', {}).setdefault(scope, {'entries': [], 'baselines': {}})
+def reserve_repair(run, chunk, baseline, *, scope=None):
+    chunk_scope = repair_scope(run, chunk)
+    ledgers = run.setdefault('repair_ledger', {})
+    ledger = ledgers.setdefault(scope or chunk_scope, {'entries': [], 'baselines': {}})
     entries = ledger['entries']
     original_issues = run['check']['blocking'][chunk['chunk_id']]
     saved = ledger['baselines'].setdefault(baseline, {'original_issues': original_issues})
@@ -38,20 +39,22 @@ def reserve_repair(run, chunk, baseline):
     # A targeted review can find another issue. The original report stays bound
     # to the live baseline until a candidate passes review and is published.
     issue = rejection.get('next_issue') or saved['original_issues'][0]
-    problem = [issue['category'], *issue['source_lines']]
+    problem = [issue['category']] if scope else [issue['category'], *issue['source_lines']]
     if entries and entries[-1]['disposition'] == 'dispatched':
         if entries[-1]['attempt'] == run['attempt']:
             raise WorkspaceError('reading_repair_busy', '此小段已有一份修订稿正在生成或复核。')
         entries[-1]['disposition'] = 'interrupted'
     attempts = sum(entry['baseline'] == baseline and entry['problem'] == problem for entry in entries)
-    if attempts >= PROBLEM_ATTEMPTS or len(entries) >= CHUNK_ATTEMPTS:
-        _set_progress(run, _progress(run, chunk, issue, attempts=attempts, chunk_attempts=len(entries),
+    chunk_attempts = sum(entry.get('chunk_scope', key) == chunk_scope for key, saved_ledger in ledgers.items()
+                         for entry in saved_ledger['entries'])
+    if attempts >= PROBLEM_ATTEMPTS or chunk_attempts >= CHUNK_ATTEMPTS:
+        _set_progress(run, _progress(run, chunk, issue, attempts=attempts, chunk_attempts=chunk_attempts,
                                     disposition='exhausted', rejection=rejection))
         return None
-    progress = _progress(run, chunk, issue, attempts=attempts + 1, chunk_attempts=len(entries) + 1,
+    progress = _progress(run, chunk, issue, attempts=attempts + 1, chunk_attempts=chunk_attempts + 1,
                          disposition='dispatched', rejection=rejection)
     dispatch = {'id': uuid.uuid4().hex, 'attempt': run['attempt'], 'baseline': baseline, 'problem': problem,
-                'disposition': 'dispatched', 'progress': progress}
+                'disposition': 'dispatched', 'progress': progress, 'chunk_scope': chunk_scope}
     entries.append(dispatch)
     _set_progress(run, progress)
     # This payload is only sent through the repair Runtime path.
@@ -65,8 +68,8 @@ def reserve_repair(run, chunk, baseline):
     }}
 
 
-def active_repair(run, chunk, baseline, dispatch):
-    ledger = run.get('repair_ledger', {}).get(repair_scope(run, chunk), {})
+def active_repair(run, chunk, baseline, dispatch, *, scope=None):
+    ledger = run.get('repair_ledger', {}).get(scope or repair_scope(run, chunk), {})
     entries = ledger.get('entries', [])
     entry = entries[-1] if entries else {}
     if (not dispatch or entry.get('id') != dispatch.get('id') or entry.get('attempt') != run['attempt']

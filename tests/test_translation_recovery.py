@@ -20,6 +20,13 @@ class MappedRepair(RepairingRuntime):
         self.calls.append('translate')
         return chunk['source_text'] + '\n\n已复核的局部译文。'
 
+    def check(self, *, chunks, **kwargs):
+        self.calls.append('check')
+        blocking = {} if self.calls.count('check') != 1 else {'chunk-002': [{
+            'category': 'terminology', 'source_lines': [9, 9], 'source_quote': 'Relocation resolves',
+            'translation_quote': 'Relocation resolves', 'message': '术语译法不一致'}]}
+        return {'coverage': [chunk['chunk_id'] for chunk in chunks], 'blocking': blocking, 'advisory': {}}
+
 
 class InterruptedCommit(BaseException):
     pass
@@ -27,7 +34,7 @@ class InterruptedCommit(BaseException):
 
 class TranslationCommitTests(unittest.TestCase):
     def test_resume_completes_writes_at_each_interruption_without_another_candidate(self):
-        for boundary in ('intent', 'record', 'document'):
+        for boundary in ('intent', 'document'):
             with self.subTest(boundary=boundary):
                 fixture = reading_fixture.ReadingFixture()
                 fixture.setUp()
@@ -40,7 +47,7 @@ class TranslationCommitTests(unittest.TestCase):
         fixture = reading_fixture.ReadingFixture()
         fixture.setUp()
         self.addCleanup(fixture.tearDown)
-        self.check_interruption(fixture, 'record', unknown_full=True)
+        self.check_interruption(fixture, 'intent', unknown_full=True)
 
     def check_interruption(self, fixture, boundary, *, unknown_full=False):
         workspace = fixture._workspace()[0]
@@ -58,9 +65,7 @@ class TranslationCommitTests(unittest.TestCase):
             path = Path(path)
             if path.name == 'preparation.json' and value.get('translation_commit'):
                 phase = 'intent'
-            elif phase == 'intent' and path.name == 'chunk-002.json':
-                phase = 'record'
-            elif phase == 'record' and path.parent.name == 'translations':
+            elif phase == 'intent' and path.parent.name == 'translations':
                 phase = 'document'
             if phase == boundary:
                 stopped.set()
@@ -86,7 +91,8 @@ class TranslationCommitTests(unittest.TestCase):
         sibling = sibling_path.read_bytes()
         note = {'kind': 'thought', 'origin': 'user', 'content': '恢复时保留的笔记。'}
         target = json.loads(record_path.read_text())
-        record_path.write_text(json.dumps({**target, 'notes': [note]}))
+        detached = {**target, 'notes': [note], 'translation': '过期的小段记录。'}
+        record_path.write_text(json.dumps(detached))
         if unknown_full:
             document_path = base / 'translations/1.json'
             document = json.loads(document_path.read_text())
@@ -112,13 +118,14 @@ class TranslationCommitTests(unittest.TestCase):
             self.assertEqual(3 if unknown_full else 2, runtime.calls.count('check'))
             self.assertEqual(1, runtime.calls.count('translate'))
             self.assertEqual(sibling, sibling_path.read_bytes())
-            self.assertEqual([note], json.loads(record_path.read_text())['notes'])
+            self.assertEqual(detached, json.loads(record_path.read_text()))
+            self.assertNotIn('过期的小段记录。', str(translation))
             stored = json.loads((base / 'preparation.json').read_text())
             self.assertNotIn('translation_commit', stored)
         finally:
             host.close()
 
-    def test_late_candidate_cannot_overwrite_an_independent_record_revision(self):
+    def test_late_candidate_cannot_overwrite_an_independent_segment_revision(self):
         class Runtime(MappedRepair):
             reviewing = threading.Event()
             release = threading.Event()
@@ -140,10 +147,10 @@ class TranslationCommitTests(unittest.TestCase):
         try:
             host.prepare_reading(source_id, request_id='prepare-with-independent-record')
             self.assertTrue(runtime.reviewing.wait(5))
-            path = workspace / 'sources' / source_id / 'reading/plans/plan-001/records/chunk-002.json'
-            record = json.loads(path.read_text())
-            independent = {**record, 'translation': record['translation'] + '\n\n已保存的新版本。',
-                           'translation_meta': {**record['translation_meta'], 'revision': 'independent-test-version'}}
+            path = workspace / 'sources' / source_id / 'reading/translations/1.json'
+            independent = json.loads(path.read_text())
+            target = next(part for part in independent['segments'] if part['text'].startswith('Relocation resolves'))
+            target['text'] = '已保存的新版本。'
             path.write_text(json.dumps(independent))
             runtime.release.set()
             host.reading_workers[source_id].join(5)
@@ -191,6 +198,21 @@ class TranslationCommitTests(unittest.TestCase):
             host.reading_workers[source_id].join(5)
             old = host.snapshot()['preparations'][source_id]
             self.assertEqual('ready' if certified else 'failed', old['status'])
+            # Emulate the former dual-representation layout before overwriting a detached record.
+            for chunk_id in ('chunk-001', 'chunk-002', 'chunk-003'):
+                path = root / 'plans/plan-001/records' / f'{chunk_id}.json'
+                raw = json.loads(path.read_text())
+                view = host.core.reference({'sourceId': source_id, 'planId': 'plan-001', 'chunkId': chunk_id})
+                path.write_text(json.dumps({**raw, 'translation': view['translation']}))
+            path = root / 'preparation.json'
+            run = json.loads(path.read_text())
+            run.pop('segment_authority')
+            if certified:
+                content = host.reading_app.core._content_revision(source_id, run)
+                for certificate in (run['check'], run['ready_plans']['plan-001']):
+                    certificate.pop('segment_authority')
+                    certificate['content_revision'] = content
+            path.write_text(json.dumps(run))
         finally:
             host.close()
         path = root / 'plans/plan-001/records/chunk-002.json'
@@ -297,15 +319,23 @@ class LegacyQueueTests(unittest.TestCase):
 
             path = base / 'preparation.json'
             run = json.loads(path.read_text())
+            run.pop('segment_authority')
             plan = base / 'plans' / run['plan_id']
             rows = [json.loads(row) for row in (plan / 'chunks.jsonl').read_text().splitlines()]
+            document = source_translation.SourceTranslation(base.parent, base.parent / 'parser-bundle',
+                                                            key, run['bundle'], 1)
+            asset = document.load()
             queue = {}
             issues = {}
             invalid = {'chunk-004', 'chunk-008', 'chunk-010'}
-            for chunk in rows[1:]:
+            for chunk in rows:
                 chunk_id = chunk['chunk_id']
                 record_path = plan / 'records' / f'{chunk_id}.json'
-                record = json.loads(record_path.read_text())
+                record = {**json.loads(record_path.read_text()),
+                          'translation': document.render(asset['segments'], *document.interval(chunk['source_lines']))}
+                if chunk_id == rows[0]['chunk_id']:
+                    record_path.write_text(json.dumps(record))
+                    continue
                 candidate = record['translation'].replace('  ', ' ', 1)
                 if chunk_id in invalid:
                     candidate = candidate.replace('$S_{t - 1}$', '$t$')

@@ -86,7 +86,8 @@ export function useAnnotations({ host, view, accept, stream, groups, onReference
     return motion.deleteMark({ ...mark, key: found?.key }, () => actions.deleteMark(mark));
   }
   useEffect(() => { if (actions.toast) setLocalToast(null); }, [actions.toast]);
-  const located = useMemo(() => groupLocated(highlights, notes, groups), [highlights, notes, groups]);
+  const visiblePlanId = view?.reviewChunk?.planId ?? view?.navigationCurrent?.planId ?? view?.current?.planId;
+  const located = useMemo(() => groupLocated(highlights, notes, groups, visiblePlanId), [highlights, notes, groups, visiblePlanId]);
   useEffect(() => {
     if (priorScope.current === scope) return;
     const oldSource = priorScope.current.split(":")[0];

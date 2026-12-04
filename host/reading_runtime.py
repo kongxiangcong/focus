@@ -135,7 +135,9 @@ class AgentReadingRuntime:
             'context and glossary. Preserve Chinese passages, headings, formulas, images, captions, and code. '
             'Return a JSON string containing only the translated Markdown. If feedback is present, correct the '
             'original issues and all reported differences. The rejected text is a failed draft, and chunk.translation '
-            'is the last structure-valid wording. Resolve any rejected review against the canonical source_text.', payload)
+            'is the last structure-valid wording. Resolve any rejected review against the canonical source_text. '
+            'When segment_id is present, return only that Segment’s translated Markdown. Use the adjacent chunks '
+            'and Segment mappings as context, while keeping their wording outside your response.', payload)
         if not isinstance(value, str):
             if feedback is not None:
                 raise TranslationIssue('invalid_json', '修订必须返回 Markdown 译文字符串。')
@@ -153,6 +155,9 @@ class AgentReadingRuntime:
             'chunks alone do not indicate omitted reading content. '
             'Return {blocking, advisory, source_issues, coverage}. coverage lists every supplied chunk_id exactly once. '
             'Each issue group maps chunk_id to an array of {category, source_lines, source_quote, translation_quote, message}. '
+            'When translation_segments is present, include segment_id for each blocking issue and quote its source_text '
+            'within the Chunk’s source_lines. Use separate issues for changes in different Segments. '
+            'The same Segment may appear in adjacent Chunks after a replan. Its full translation can extend past the Chunk’s original lines. '
             'Use inclusive canonical source_lines within the chunk, an exact source_quote on those lines, and an exact '
             'translation_quote. If a translation omitted content, locate the omission by quoting the nearest translated '
             'text. In each blocking message explain in Chinese the meaning that was lost, changed, or reversed. '

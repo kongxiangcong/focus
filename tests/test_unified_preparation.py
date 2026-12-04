@@ -260,8 +260,13 @@ class UnifiedPreparationTests(unittest.TestCase):
                     self.retry_started.set()
                     if not self.continue_retry.wait(8):
                         raise TimeoutError('Test did not release recovery')
-                message = '删掉多余空格。' if self.advisory_only else '结论的方向颠倒了。'
-                return {'passed': False, 'coverage': coverage, 'issues': {coverage[0]: message}}
+                if self.advisory_only:
+                    return {'passed': False, 'coverage': coverage, 'issues': {coverage[0]: '删掉多余空格。'}}
+                quote = 'Table 1 reports throughput.'
+                segment = next(part for part in chunks[0]['translation_segments'] if quote in part['source_text'])
+                return {'coverage': coverage, 'advisory': {}, 'blocking': {coverage[0]: [{
+                    'category': 'reversal', 'message': '结论的方向颠倒了。', 'segment_id': segment['id'],
+                    'source_lines': segment['sourceLines'], 'source_quote': quote, 'translation_quote': quote}]}}
 
             def translate(self, *, chunk, **kwargs):
                 self.calls.append('repair')
@@ -277,6 +282,7 @@ class UnifiedPreparationTests(unittest.TestCase):
             item, = ingestion.SingleIngestionTests.wait_batch(self, batch['batchId'])['items']
             error = item['error']
             self.assertEqual('translation_failed', error['error_id'])
+            self.assertTrue(error['diagnostics'], error)
             finding, = error['diagnostics']
             self.assertEqual(('repair', 'reversal', 'blocking', 3, 'exhausted'),
                 tuple(finding[key] for key in ('stage', 'category', 'severity', 'attempts', 'disposition')))

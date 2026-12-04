@@ -7,7 +7,7 @@ import uuid
 
 from .reading_workspace import (
     WorkspaceError, _identifier, _read_chunk_records, _read_document,
-    _read_reading_record, _source_bundle_at_version, _validate_parser_bundle,
+    _effective_reading_record, _source_bundle_at_version, _validate_parser_bundle,
     _write_document,
 )
 from .source_blocks import source_lines
@@ -58,6 +58,47 @@ def version_reading_directory(root, state, source_id, reading_version=None):
     if version_metadata(state, source_id, reading_version).get('storage') == 'versioned':
         return version_directory(root, reading_version)
     return root / 'reading'
+
+
+def plan_reading_version(root, state, source_id, plan_id):
+    provenance = root / 'reading' / 'plans' / plan_id / 'provenance.json'
+    if provenance.is_file():
+        version = _read_document(provenance).get('reading_version')
+        if type(version) is int and version > 0:
+            return version
+    selected = selected_version(state, source_id)
+    versions = state.get('reading_versions', {}).get(source_id, {})
+    for version in dict.fromkeys([selected, *map(int, versions)]):
+        metadata = version_metadata(state, source_id, version)
+        if (plan_id == version_cursor(state, source_id, version).get('current_plan_id')
+                or plan_id in metadata.get('plan_ids', ())):
+            return version
+        path = version_reading_directory(root, state, source_id, version) / 'preparation.json'
+        if path.is_file():
+            run = _read_document(path)
+            if (run.get('reading_version', version) == version and
+                    (plan_id == run.get('plan_id') or plan_id in run.get('ready_plans', {}))):
+                return version
+    return None
+
+
+def translation_path(root, state, source_id, reading_version, plan_id=None, *, candidate=False):
+    directory = root / 'reading' / 'translations'
+    selected = version_cursor(state, source_id, reading_version).get('current_plan_id')
+    path = version_reading_directory(root, state, source_id, reading_version) / 'preparation.json'
+    run = _read_document(path) if path.is_file() else {}
+    if selected and plan_id and selected != plan_id:
+        staged = directory / f'{reading_version}-{plan_id}.json'
+        if candidate:
+            return staged
+        if run.get('plan_id') == plan_id and (staged.is_file() or
+                run.get('ready_plans', {}).get(plan_id, {}).get('translation_asset') == staged.name):
+            return staged
+    if selected:
+        active = directory / f'{reading_version}-{selected}.json'
+        if active.is_file() or run.get('ready_plans', {}).get(selected, {}).get('translation_asset') == active.name:
+            return active
+    return directory / f'{reading_version}.json'
 
 
 def _asset_hashes(root):
@@ -171,7 +212,7 @@ class ReadingVersions:
                     plan_id = _identifier(plan_id, 'plan_id')
                     shutil.copytree(plan_root / plan_id, staging / 'plans' / plan_id)
                 for path, name in (
-                    (root / 'reading' / 'translations' / f'{current}.json', 'translation.json'),
+                    (translation_path(root, state, source_id, current, old_plan), 'translation.json'),
                     (version_reading_directory(root, state, source_id) / 'opening-v2.json', 'opening-v2.json'),
                 ):
                     if path.is_file():
@@ -231,7 +272,7 @@ class ReadingVersions:
         if _asset_hashes(root) != manifest['files']:
             raise ValueError('Reading backup assets are incomplete')
         parser = root / 'parser-bundle'
-        _validate_parser_bundle(parser)
+        metadata = _validate_parser_bundle(parser)
         if (bundle_fingerprint(parser) != bundle or
                 (parser / 'content.md').read_text(encoding='utf-8') != data['document']['markdown']):
             raise ValueError('Reading backup Parser Bundle is invalid')
@@ -242,8 +283,15 @@ class ReadingVersions:
             chunk_ids = [chunk['chunk_id'] for chunk in chunks]
             if data['cursor'].get('current_chunk_id') not in (None, *chunk_ids):
                 raise ValueError('Reading backup Cursor is invalid')
-            data['chunks'] = [{**chunk, 'record': _read_reading_record(plan / 'records' / f'{chunk_id}.json', chunk_id)}
-                              for chunk, chunk_id in zip(chunks, chunk_ids)]
+            from .source_translation import SourceTranslation
+
+            document = SourceTranslation(root, parser, source_id, bundle, reading_version, path=root / 'translation.json')
+            asset = document.load()
+            if document.path.is_file() and asset is None:
+                raise ValueError('Reading backup translation is invalid')
+            data['chunks'] = [{**chunk, 'record': _effective_reading_record(plan, chunk, metadata,
+                                                                               document if asset else None, asset)}
+                              for chunk in chunks]
         else:
             data['chunks'] = []
         database = root / 'notes.sqlite3'

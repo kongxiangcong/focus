@@ -188,14 +188,33 @@ class Stage4PreparationTests(unittest.TestCase):
             def check(self, **kwargs):
                 if "plan" in self.calls:
                     raise AssertionError("Ordinary replanning reuses the verified wording")
+                if "check" not in self.calls:
+                    self.calls.append("check")
+                    return {"coverage": [chunk["chunk_id"] for chunk in kwargs["chunks"]],
+                            "advisory": {}, "blocking": {"chunk-001": [{
+                                "category": "meaning", "source_lines": [4, 5],
+                                "source_quote": original, "translation_quote": "两行共用一份译文。",
+                                "segment_id": f"md-{source_text.index(original)}-{source_text.index(original) + len(original)}",
+                                "message": "别名地址保留来源顺序的结论未译出。"}]}}
                 return super().check(**kwargs)
 
+            def translate(self, *, chunk, **kwargs):
+                self.calls.append("repair")
+                if chunk["source_text"] != original:
+                    raise AssertionError("Repair input must contain only the targeted Segment")
+                return "别名地址保留来源顺序。两行共用一份译文。"
+
+        source_text = markdown.read_text(encoding="utf-8")
         runtime = Runtime(draft)
         self.host.reading_app.runtime = runtime
         self.host.prepare_reading(source_id, request_id="prepare-shared-translation")
         self.host.reading_workers[source_id].join(3)
         before = self.host.source_document(source_id)["translation"]
+        self.assertEqual("ready", before["status"], self.host.snapshot()["preparations"][source_id])
         self.assertIn("两行共用一份译文。", before["chunks"][0]["text"])
+        corrected = next(segment for segment in before["segments"] if segment["sourceLines"] == [4, 5])
+        self.assertEqual("别名地址保留来源顺序。两行共用一份译文。", corrected["text"])
+        self.assertEqual([6, 6], before["segments"][before["segments"].index(corrected) + 1]["sourceLines"])
         calls = runtime.calls.count("document")
 
         self.host.prepare_reading(source_id, request_id="replan-shared-translation", rebuild=True)
@@ -208,6 +227,9 @@ class Stage4PreparationTests(unittest.TestCase):
         after = self.host.source_document(source_id)["translation"]
         self.assertEqual(before["segments"], after["segments"])
         self.assertTrue(all("两行共用一份译文。" in chunk["text"] for chunk in after["chunks"][:2]))
+        self.assertIn(corrected["text"], self.host.core.reference({"sourceId": source_id,
+            "planId": before["planId"], "chunkId": before["chunks"][0]["id"]})["translation"])
+        self.assertEqual(1, runtime.calls.count("repair"))
         self.assertEqual(calls, runtime.calls.count("document"))
 
     def test_cancel_fences_late_translation_and_manual_resume_reuses_context(self):
@@ -225,6 +247,56 @@ class Stage4PreparationTests(unittest.TestCase):
         self.host.reading_workers["fixture-paper"].join(3)
         self.assertTrue(self.host.snapshot()["preparations"]["fixture-paper"]["ready"])
         self.assertEqual(1, self.runtime.calls.count("context"))
+
+    def test_mapped_glossary_revision_keeps_the_selected_plan_until_activation(self):
+        source = 'fixture-paper'
+        plan_path = self.workspace / 'sources' / source / 'reading/plans/plan-001/chunks.jsonl'
+        draft = {'chunks': [{key: item[key] for key in ('source_lines', 'section_path', 'images')}
+                            for item in map(json.loads, plan_path.read_text().splitlines())]}
+
+        class Runtime(PlanningRuntime):
+            def translate_document(self, *, segments, glossary, **kwargs):
+                self.calls.append([part['source_lines'] for part in segments])
+                terms = {term['source']: term['translation'] for term in glossary}
+                return [{'id': part['id'], 'text': part['source_text'].replace(
+                    'alias address', terms.get('alias address', '入口地址'))} for part in segments]
+
+        self.host.reading_app.runtime = runtime = Runtime(draft)
+        self.host.prepare_reading(source, request_id='prepare-mapped-glossary')
+        self.host.reading_workers[source].join(5)
+        original = self.host.source_document(source)['translation']
+        self.assertEqual('ready', original['status'])
+        self.host.prepare_reading(source, request_id='replan-mapped-glossary', rebuild=True)
+        self.host.reading_workers[source].join(5)
+        candidate = self.host.snapshot()['preparations'][source]
+        self.assertTrue(candidate['ready'], candidate)
+        self.host.revise_candidate_glossary(source, {'planId': candidate['plan_id'],
+            'expectedGlossaryRevision': candidate['glossary_revision'], 'requestId': 'revise-mapped-glossary',
+            'terms': [{'source': 'alias address', 'translation': '按约定的别名地址'}]})
+        self.host.reading_workers[source].join(5)
+        view = self.host.snapshot()
+        self.assertTrue(view['preparations'][source]['ready'], view['preparations'][source])
+        self.assertEqual(original, self.host.source_document(source)['translation'])
+        self.assertEqual([[4, 4], [9, 9]], [call for call in runtime.calls if isinstance(call, list)][-1])
+        old_chunk = {'sourceId': source, 'planId': original['planId'], 'chunkId': original['chunks'][0]['id']}
+        self.assertNotIn('按约定的别名地址', self.host.core.reference(old_chunk)['translation'])
+        self.host.activate_reading_candidate(source, {'planId': candidate['plan_id'],
+            'readingRevision': view['readingRevision'], 'requestId': 'activate-mapped-glossary'})
+        revised = self.host.source_document(source)['translation']
+        self.assertIn('按约定的别名地址', self.host.core.reference(old_chunk)['translation'])
+        self.assertEqual([segment['id'] for segment in original['segments']], [segment['id'] for segment in revised['segments']])
+        self.assertEqual(original['segments'][-1], revised['segments'][-1])
+
+        self.host.reset_source_reading(source, {'requestId': 'reread-mapped-glossary', 'confirmed': True})
+        self.host.reading_workers[source].join(5)
+        following = self.host.source_document(source)['translation']
+        self.assertEqual(2, following['readingVersion'])
+        self.assertNotIn('按约定的别名地址', following['chunks'][0]['text'])
+        self.assertIn('按约定的别名地址', self.host.core.reference(old_chunk)['translation'])
+        backup = self.host.reading_versions.recover(source, 1)
+        self.assertIn('按约定的别名地址', backup['chunks'][0]['record']['translation'])
+        self.host.switch_reading_version(source, 1)
+        self.assertEqual(revised, self.host.source_document(source)['translation'])
 
     def test_first_entry_creates_complete_candidate_without_selecting_plan(self):
         self.host.close()
@@ -318,7 +390,8 @@ class Stage4PreparationTests(unittest.TestCase):
         source = self.workspace / 'sources/fixture-paper'
         markdown = source / 'parser-bundle/content.md'
         markdown.write_text(markdown.read_text(encoding='utf-8').replace(
-            'The alias address keeps source order.', 'The alias address $x$ keeps source order $y$.'), encoding='utf-8')
+            'The alias address keeps source order.\n![Architecture](images/image-001.png)',
+            'The alias address $x$ keeps source order $y$. ![Architecture](images/image-001.png)\n'), encoding='utf-8')
         provenance = source / 'reading/plans/plan-001/provenance.json'
         metadata = json.loads(provenance.read_text(encoding='utf-8'))
         provenance.write_text(json.dumps({**metadata, 'bundle': bundle_fingerprint(markdown.parent)}), encoding='utf-8')
@@ -366,7 +439,7 @@ class Stage4PreparationTests(unittest.TestCase):
         self.assertEqual(['inline_math', 'image'], [d['category'] for d in feedback['differences']])
         document = self.host.source_document('fixture-paper')['translation']
         self.assertIn('保持原顺序', document['chunks'][0]['text'])
-        self.assertIn('保持原顺序', document['segments'][0]['text'])
+        self.assertIn('保持原顺序', next(segment['text'] for segment in document['segments'] if segment['sourceLines'] == [4, 4]))
 
     def test_three_failed_repairs_do_not_claim_ready_or_reset_the_budget(self):
         self.host.close()

@@ -119,8 +119,28 @@ export function captureTranslatedText(pane: HTMLElement, range: Range, document:
 }
 
 export function noteBelongsToChunk(note: SourceNote, chunk: ReaderChunk) {
-  return note.sourceId === chunk.sourceId && note.bundle === chunk.bundleVersion &&
-    note.selection?.planId === chunk.planId && note.selection.chunkIds.includes(chunk.chunkId);
+  const selection = note.selection;
+  if (note.sourceId !== chunk.sourceId || note.bundle !== chunk.bundleVersion || !selection) return false;
+  if (selection.layer === "translation" && chunk.translationProjection) {
+    const { readingVersion, segments } = chunk.translationProjection;
+    return selection.readingVersion === readingVersion && selection.ranges.some(span => segments.some(s => s.id === span.segmentId));
+  }
+  if (selection.layer === "source" && chunk.sourceOffset !== undefined) {
+    const canonical = Array.from(chunk.sourceMarkdown), offset = chunk.sourceOffset;
+    return selection.ranges.some(span => span.start < offset + canonical.length && span.end > offset &&
+      canonical.slice(Math.max(0, span.start - offset), span.end - offset).join("").trim());
+  }
+  return selection.planId === chunk.planId && selection.chunkIds.includes(chunk.chunkId);
+}
+
+function resolveQuote(text: readonly string[], span: MarkdownTextRange & { quote?: string }): MarkdownTextRange | undefined {
+  if (!span.quote) return;
+  if (text.slice(Math.max(0, span.start), span.end).join("") === span.quote) return span;
+  const markdown = text.join("");
+  const index = markdown.indexOf(span.quote);
+  if (index === -1 || markdown.indexOf(span.quote, index + 1) !== -1) return;
+  const start = Array.from(markdown.slice(0, index)).length;
+  return { start, end: start + Array.from(span.quote).length };
 }
 
 function noteMarks(positions: readonly TextPosition[], noteId: string, ranges: readonly MarkdownTextRange[],
@@ -141,8 +161,8 @@ function noteMarks(positions: readonly TextPosition[], noteId: string, ranges: r
 }
 
 export function sharedDocumentNotes(document: ReadingDocument, notes: readonly SourceNote[]) {
-  return notes.filter(note => !note.deleted && !note.sourceUpdated && note.sourceId === document.sourceId &&
-    note.bundle === document.bundleVersion && note.selection && note.selection.planId === document.readingPlan?.planId &&
+  return notes.filter(note => document.readingPlan && !note.deleted && !note.sourceUpdated && note.sourceId === document.sourceId &&
+    note.bundle === document.bundleVersion && note.selection &&
     (note.selection.layer === "source" || note.selection.readingVersion === document.translation?.readingVersion));
 }
 
@@ -153,8 +173,12 @@ export function documentNoteMarks(document: ReadingDocument, notes: readonly Sou
 
 export function segmentNoteMarks(segment: TranslatedPassage, notes: readonly SourceNote[]) {
   return notes.flatMap(({ noteId, selection }) => {
-    const ranges = selection?.layer === "translation" ? selection.ranges.filter(span => span.segmentId === segment.id) : [];
-    return ranges.length ? noteMarks(positionedSegment(segment).positions, noteId, ranges, 0, true) : [];
+    if (selection?.layer !== "translation") return [];
+    const matching = selection.ranges.filter(span => span.segmentId === segment.id);
+    if (!matching.length) return [];
+    const { canonical, positions } = positionedSegment(segment);
+    const ranges = matching.flatMap(span => resolveQuote(canonical, span) ?? []).sort((a, b) => a.start - b.start);
+    return noteMarks(positions, noteId, ranges, 0, true);
   });
 }
 
@@ -165,10 +189,20 @@ export function chunkNoteMarks(chunk: ReaderChunk, layer: AnnotationLayer, notes
   const selected = notes.filter(note => !note.deleted && !note.sourceUpdated && noteBelongsToChunk(note, chunk) &&
     note.selection?.layer === layer);
   if (!selected.length) return [];
-  const { positions } = positionedText(markdown);
+  const { canonical, positions } = positionedText(markdown);
   return selected.flatMap(({ noteId, selection }) => {
-    const ranges = selection?.layer === "source" ? selection.ranges :
+    let ranges = selection?.layer === "source" ? selection.ranges :
       selection?.chunkRanges.find(entry => entry.chunkId === chunk.chunkId)?.ranges;
+    if (selection?.layer === "translation" && chunk.translationProjection) {
+      const segments = new Map(chunk.translationProjection.segments.map(segment => [segment.id, segment]));
+      ranges = selection.ranges.flatMap(span => {
+        const segment = segments.get(span.segmentId);
+        if (!segment) return [];
+        const start = Math.max(0, segment.start), trimmed = start - segment.start;
+        const range = resolveQuote(canonical.slice(start, segment.end), { ...span, start: span.start - trimmed, end: span.end - trimmed });
+        return range ? [{ start: range.start + start, end: range.end + start }] : [];
+      }).sort((a, b) => a.start - b.start);
+    }
     return ranges ? noteMarks(positions, noteId, ranges, offset, false) : [];
   });
 }
@@ -184,14 +218,19 @@ export function chunkNoteLinks(document: ReadingDocument, notes: readonly Source
   if (!notes.length) return [];
   const segments = new Map(document.translation?.segments?.map(segment => [segment.id, segment.sourceOffsets]));
   return (document.readingPlan?.chunks ?? []).flatMap((chunk, index) => {
-    const matches = notes.filter(note => note.selection?.chunkIds.includes(chunk.chunkId));
-    if (!matches.length) return [];
     const [first, last] = chunk.sourceOffsets;
-    const selection = matches[0].selection!;
-    const ranges = selection.layer === "source" ? selection.ranges.map(({ start, end }) => [start, end] as const) :
-      selection.ranges.flatMap(span => { const offsets = segments.get(span.segmentId); return offsets ? [offsets] : []; });
-    const start = ranges.find(([start, end]) => start < last && first < end)?.[0];
-    return [{ index: index + 1, noteId: matches[0].noteId, count: matches.length,
+    const matches = notes.flatMap(note => {
+      const selection = note.selection;
+      if (!selection) return [];
+      const ranges = selection.layer === "source" ? selection.ranges.map(({ start, end }) => [start, end] as const) :
+        selection.ranges.flatMap(span => { const offsets = segments.get(span.segmentId); return offsets ? [offsets] : []; });
+      const start = ranges.find(([start, end]) => start < last && first < end)?.[0];
+      return start !== undefined || (selection.planId === document.readingPlan?.planId && selection.chunkIds.includes(chunk.chunkId))
+        ? [{ noteId: note.noteId, start }] : [];
+    });
+    if (!matches.length) return [];
+    const [{ noteId, start }] = matches;
+    return [{ index: index + 1, noteId, count: matches.length,
       sourceOffsets: start === undefined ? chunk.sourceOffsets : [Math.max(first, start), last] }];
   });
 }

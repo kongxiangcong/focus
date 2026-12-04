@@ -72,9 +72,17 @@ def _issue(value, chunk, proposed):
         raise _invalid('译文质检意见的引文与小段原文或译文不符。')
     if severity == 'blocking' and (not source_quote.strip() or not translation_quote.strip()):
         raise _invalid('阻断阅读的质检意见须同时定位原文和译文。')
-    return severity, {'category': category, 'severity': severity, 'source_lines': lines,
-                      'source_quote': source_quote, 'translation_quote': translation_quote,
-                      'message': message.strip()}
+    issue = {'category': category, 'severity': severity, 'source_lines': lines,
+             'source_quote': source_quote, 'translation_quote': translation_quote, 'message': message.strip()}
+    segment_id = value.get('segment_id')
+    if segment_id is not None:
+        if not isinstance(segment_id, str) or not any(
+                segment['id'] == segment_id and lines[0] <= segment['sourceLines'][1]
+                and segment['sourceLines'][0] <= lines[1] and source_quote in segment['source_text']
+                for segment in chunk.get('translation_segments', ())):
+            raise _invalid('译文质检意见未定位到匹配的原文译段。')
+        issue['segment_id'] = segment_id
+    return severity, issue
 
 
 def quality_report(groups, coverage):

@@ -1083,7 +1083,9 @@ class HostService:
         first = by_id[next(iter(selected))][1]['sourceOffsets'][0]
         last = by_id[next(reversed(selected))][1]['sourceOffsets'][1]
         placement = {'sourceId': source_id, 'bundle': bundle, 'sourceLines': list(source.line_span(first, last))}
-        return {**selection, 'chunkIds': chunk_ids, 'chunkRanges': chunk_ranges}, placement
+        ranges = [{**span, 'quote': by_id[span['segmentId']][1]['text'][span['start']:span['end']]}
+                  for span in selection['ranges']]
+        return {**selection, 'ranges': ranges, 'chunkIds': chunk_ids, 'chunkRanges': chunk_ranges}, placement
 
     def source_note_create(self, source_id, payload):
         with self.lock:
@@ -1114,7 +1116,7 @@ class HostService:
                     raise WorkspaceError('note_bundle_changed', '这段原文已更新，可改存为整篇笔记')
                 if not self.reading_app.core.plan_belongs_to_version(source_id, chunk['planId'], reading_version=reading_version):
                     raise WorkspaceError('reading_version_changed', '小段属于另一阅读轮次。')
-                reference = self.core.reference({'sourceId': source_id, **chunk})
+                reference = self.core.reference({'sourceId': source_id, **chunk}, reading_version=reading_version)
                 anchor = {'sourceId': source_id, 'bundle': bundle, 'sourceLines': reference['sourceLines']}
                 if sentence is not None:
                     sentence = check_sentence(sentence, plan_id=chunk['planId'], chunk_id=chunk['chunkId'],
@@ -1157,7 +1159,7 @@ class HostService:
                 raise WorkspaceError('highlight_bundle_changed', '这段原文已更新，标注未保存')
             if not self.reading_app.core.plan_belongs_to_version(source_id, chunk['planId'], reading_version=reading_version):
                 raise WorkspaceError('reading_version_changed', '小段属于另一阅读轮次。')
-            reference = self.core.reference({'sourceId': source_id, **chunk})
+            reference = self.core.reference({'sourceId': source_id, **chunk}, reading_version=reading_version)
             locator = check_sentence({key: payload[key] for key in ('layer', 'range', 'quote')},
                 plan_id=chunk['planId'], chunk_id=chunk['chunkId'],
                 has_translation=bool(reference.get('translation')), code='highlight_invalid')

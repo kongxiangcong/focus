@@ -34,9 +34,15 @@ async function expectMarks(surface, text, kind = 'shared-note') {
 }
 
 async function readingWindow() {
+  return await request('/reader/window');
+}
+
+async function request(path, data) {
   const binding = await (await page.request.get(`${base}/reader/workspace`)).json();
   const headers = { 'X-FOCUS-Instance': binding.value.workspace.instanceId };
-  const snapshot = await (await page.request.get(`${base}/reader/window`, { headers })).json();
+  const response = data ? await page.request.post(`${base}${path}`, { headers, data }) :
+    await page.request.get(`${base}${path}`, { headers });
+  const snapshot = await response.json();
   assert.ok(snapshot.ok, JSON.stringify(snapshot));
   return snapshot.value;
 }
@@ -148,7 +154,45 @@ try {
   const after = await readingWindow();
   assert.equal(after.navigationCurrent.chunkId, before.navigationCurrent.chunkId);
   assert.deepEqual(after.readingProgress, before.readingProgress);
-  console.log('PASS bilingual Workbench selections, exact marks, shared editing and independent highlight');
+
+  await mode('对话');
+  await language('中文');
+  await selectAcross('重复', '接着');
+  await save('重切后保留的小段笔记');
+  await close();
+  const source = after.navigationCurrent.sourceId;
+  const route = `/library/sources/${encodeURIComponent(source)}`;
+  await request(`${route}/notes`, { requestId: 'prior-plan-sentence-remark', kind: 'thought', origin: 'user',
+    content: '重切后保留的句内备注', sentence: { layer: 'translation', range: { start: 9, end: 13 },
+      quote: { exact: '重复😀', prefix: '', suffix: '' } },
+    chunk: { planId: after.navigationCurrent.planId, chunkId: 'chunk-001' } });
+  await request(`${route}/replan`, { requestId: 'replan-bilingual-notes' });
+  let candidate;
+  for (let attempt = 0; attempt < 40 && !candidate?.ready; attempt++) {
+    candidate = await request(`${route}/preparation`);
+    if (!candidate?.ready) await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.ok(candidate?.ready, JSON.stringify(candidate));
+  assert.notEqual(candidate.plan_id, after.navigationCurrent.planId);
+  const opened = await request(`${route}/activate`, { requestId: 'activate-bilingual-notes',
+    planId: candidate.plan_id, readingRevision: (await readingWindow()).readingRevision });
+  const move = (snapshot, requestId, beginBody = false) => request('/reader/continue', { beginBody, requestId,
+    receipt: { sourceId: source, planId: candidate.plan_id, chunkId: snapshot.navigationCurrent.chunkId,
+      readingRevision: snapshot.readingRevision } });
+  const replanBody = await move(opened, 'begin-replanned-bilingual-notes', true);
+  await move(replanBody, 'advance-replanned-bilingual-notes');
+  await page.reload();
+  await expectMarks(body, '重复😀接着');
+  await mode('精读');
+  const rebuilt = page.locator('[data-reading-group]').filter({
+    has: page.locator(`[data-chunk-key*="${candidate.plan_id}"][data-chunk-key$="chunk-002"]`),
+  }).last();
+  await rebuilt.getByRole('region', { name: '小段笔记' }).getByText('重切后保留的小段笔记', { exact: true }).waitFor();
+  assert.equal(await mark(rebuilt), '重复😀接着');
+  await expectMarks(rebuilt, '重复😀', 'note');
+  await rebuilt.getByRole('button', { name: '查看原文' }).click();
+  await expectMarks(rebuilt, 'repeat😀', 'hl');
+  console.log('PASS bilingual Workbench selections, exact marks, shared editing, and annotations after a Plan resplit');
 } finally {
   await browser.close();
 }

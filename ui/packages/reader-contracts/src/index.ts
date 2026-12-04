@@ -46,6 +46,7 @@ export interface ReaderChunk {
   blockIds?: readonly string[];
   sourceMarkdown: string;
   translation: string | null;
+  translationProjection?: { readingVersion: number; segments: readonly (MarkdownTextRange & { id: string })[] };
   images: readonly ReaderImage[];
   relevantGlossary: readonly GlossaryTerm[];
   presentationStatus: ChunkPresentationStatus;
@@ -131,7 +132,8 @@ interface TranslatedTextSelection extends SelectedTextScope {
 }
 export type SourceTextSelectionInput = OriginalTextSelection | TranslatedTextSelection;
 export type SourceTextSelection = { chunkIds: readonly string[] } & (
-  OriginalTextSelection | (TranslatedTextSelection & {
+  OriginalTextSelection | (Omit<TranslatedTextSelection, "ranges"> & {
+    ranges: readonly (MarkdownTextRange & { segmentId: string; quote?: string })[];
     chunkRanges: readonly { chunkId: string; ranges: readonly MarkdownTextRange[] }[];
   })
 );
