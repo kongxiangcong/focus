@@ -2151,8 +2151,8 @@ class HostService:
                 if payload.get('readingVersion', reading_version) != reading_version:
                     raise WorkspaceError('reading_version_changed', '此讨论属于另一阅读轮次。')
                 preparation = self.reading_app.status(source_id, reading_version=reading_version)
-                if pending_reset(state, source_id, reading_version) or (preparation and not (
-                        preparation['selected_ready'] or (preparation['ready'] and not preparation['candidate']))):
+                if pending_reset(state, source_id, reading_version) or ('readingVersion' in payload and preparation
+                        and not (preparation['selected_ready'] or (preparation['ready'] and not preparation['candidate']))):
                     raise WorkspaceError('reading_not_ready', '当前轮次仍在准备，请完成后再开始对话。')
                 reference_snapshot = self.core.reference(receipt) if receipt is not None else None
                 if receipt is not None and receipt.get('sourceId') != source_id:
