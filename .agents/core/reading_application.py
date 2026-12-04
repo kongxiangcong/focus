@@ -24,8 +24,9 @@ from .reading_workspace import (
 from .source_library import SourceLibrary
 from .source_blocks import source_lines
 from .source_translation import SourceTranslation, TranslationIssue
-from .translation_quality import normalize_quality_report, replace_chunk_review
-from .translation_repair import active_repair, finish_repair, reserve_repair
+from .translation_quality import SEVERITIES, normalize_quality_report, quality_report, replace_chunk_review
+from .translation_repair import active_repair, finish_repair, repair_scope, reserve_repair
+from .reading_diagnostics import preparation_diagnostics
 from .reading_progress import enqueue
 from .reading_structure import validate_structure
 from .reading_versions import pending_reset, selected_version, version_bundle, version_cursor, version_metadata, version_reading_directory
@@ -201,6 +202,8 @@ class ReadingCore:
                     return old
                 if old["status"] == "running":
                     raise WorkspaceError("reading_busy", "Preparation already running")
+                if any(old.get(key) for key in ('translation_commit', 'document_repairs', 'recovery_candidates', 'recovery_missing')):
+                    raise WorkspaceError('reading_resume_required', '已有未完成的译文恢复，请从当前任务重试。')
             selected = version_cursor(state, source_id, reading_version)
             plan_id = None if rebuild or (old and old["bundle"] != bundle) else selected.get("current_plan_id")
             if plan_id and not (self._root(source_id) / "reading" / "plans" / plan_id / "chunks.jsonl").is_file():
@@ -243,16 +246,16 @@ class ReadingCore:
             selected_id = selected.get("current_plan_id")
             selected_ready = bool(selected_id and self._plan_ready(source_id, selected_id, reading_version=reading_version))
             if run["bundle"] != self._bundle_version(source_id, reading_version):
-                return {**run, "status": "bundle_changed", "ready": False,
-                        "selected_plan_id": selected_id, "selected_ready": selected_ready,
-                        "candidate": False}
+                run.update(status='bundle_changed', error='准备对应的原文版本已变化。')
+                return {**run, "ready": False, "diagnostics": preparation_diagnostics(run),
+                        "selected_plan_id": selected_id, "selected_ready": selected_ready, "candidate": False}
             progress = self._plan_status(source_id, run["plan_id"], bundle=run["bundle"]) if run["plan_id"] else {
                 "total": 0, "completed": 0, "pending": []}
             ready = run["status"] == "ready" and self._check_valid(source_id, run)
             if run["status"] == "ready" and not ready:
                 run = {**run, "status": "commit_conflict", "error": "已准备的阅读内容发生变化，请重试。"}
             run.pop('repair_ledger', None)
-            return {**run, **progress,
+            return {**run, **progress, 'diagnostics': preparation_diagnostics(run),
                     "ready": ready,
                     "selected_plan_id": selected_id, "selected_ready": selected_ready,
                     "candidate": bool(selected_id and run["plan_id"] != selected_id)}
@@ -284,10 +287,12 @@ class ReadingCore:
             run = self.status(source_id, reading_version=reading_version)
             asset = translation.load()
             if not run or run['bundle'] != document['bundleVersion']:
-                return {**(self._public_translation(asset) if asset else translation.result('missing')), 'chunks': []}
+                return {**translation.result('missing'), 'chunks': []}
             plan = run['selected_plan_id'] if run['selected_ready'] else run['plan_id'] if run['ready'] else None
             if not plan:
-                return {**(self._public_translation(asset) if asset else translation.result(run['status'])), 'chunks': []}
+                provisional = asset and not any(run.get(key) for key in (
+                    'translation_commit', 'document_repairs', 'recovery_missing', 'translation_recovery_required'))
+                return {**translation.result(run['status'], asset['segments'] if provisional else ()), 'chunks': []}
             result = self._public_translation(asset) if asset else translation.result(
                 'ready', self._document_segments(source_id, plan, translation, keep_original=True))
             return {**result, 'planId': plan, 'chunks': self._legacy_translation_chunks(source_id, plan, document)}
@@ -365,23 +370,10 @@ class ReadingCore:
             drafts = translation.path.with_suffix(".batches")
             if drafts.is_dir():
                 shutil.rmtree(drafts)
-            if run.pop("document_batch", None) is not None:
-                self._write(source_id, run)
+            run.pop("document_batch", None)
+            run['mapped_translation'] = True
+            self._write(source_id, run)
             return asset
-
-    def _apply_document_repairs(self, source_id, run):
-        if not run.get("document_repairs"):
-            return
-        translation = self._source_translation(source_id, run["bundle"],
-            run.get("reading_version", self._reading_version(source_id)))
-        asset = translation.load()
-        if not asset:
-            return
-        segments = asset["segments"]
-        for chunk_id, (lines, text) in run["document_repairs"].items():
-            segments = self._merge_document_repair(translation, segments, chunk_id, lines, text)
-        translation.save(segments, run_id=run["run_id"])
-        run.pop("document_repairs", None)
 
     @staticmethod
     def _merge_document_repair(document, segments, chunk_id, lines, text):
@@ -630,10 +622,13 @@ class ReadingCore:
             return False
         try:
             root = self._root(source_id) / "reading" / "plans" / plan_id
-            return (certificate.get("plan_revision") == _digest(_read_chunk_records(root / "chunks.jsonl"))
+            return (not any(run.get(key) for key in ('translation_commit', 'document_repairs',
+                                                    'recovery_candidates', 'recovery_missing'))
+                    and certificate.get("plan_revision") == _digest(_read_chunk_records(root / "chunks.jsonl"))
                     and certificate.get("glossary_revision") == _digest(_read_glossary(root / "glossary.tsv"))
                     and not self._plan_status(source_id, plan_id, bundle=certificate["bundle"])["pending"]
-                    and certificate.get("content_revision") == self._content_revision(source_id, certificate))
+                    and certificate.get("content_revision") == self._content_revision(source_id, certificate)
+                    and self._checked_document(source_id, certificate, reading_version, certificate))
         except WorkspaceError:
             return False
 
@@ -778,18 +773,54 @@ class ReadingCore:
         record = _read_reading_record(root / "records" / f"{chunk_id}.json", chunk_id)
         return {"translation": record["translation"], "translation_meta": record.get("translation_meta")}
 
+    def _document_revision(self, document, asset):
+        if asset:
+            return _digest(asset['segments'])
+        return 'invalid' if document.path.is_file() else None
+
+    def _check_basis(self, source_id, run):
+        document = self._source_translation(source_id, run['bundle'], run['reading_version'])
+        return self._content_revision(source_id, run), self._document_revision(document, document.load())
+
+    def _checked_document(self, source_id, run, reading_version, certificate):
+        document = self._source_translation(source_id, run['bundle'], reading_version or self._reading_version(source_id))
+        asset = document.load()
+        revision = self._document_revision(document, asset)
+        if revision == 'invalid':
+            return False
+        if 'document_revision' in certificate:
+            return certificate['document_revision'] == revision
+        if asset is None:
+            return True
+        # Older certificates only bind the Chunk records. Reuse them when
+        # those same records corroborate the wording of the saved mapping.
+        root = self._root(source_id) / 'reading' / 'plans' / run['plan_id']
+        for chunk in _read_chunk_records(root / 'chunks.jsonl'):
+            record = self._record_revision(root, chunk['chunk_id'])
+            if record['translation'] is not None and record['translation'] != document.render(
+                    asset['segments'], *document.interval(chunk['source_lines'])):
+                return False
+        try:
+            document.validate_segments(asset['segments'])
+        except WorkspaceError:
+            return False
+        return True
+
     def _check_valid(self, source_id: str, run: dict) -> bool:
         root = self._root(source_id) / "reading" / "plans" / run["plan_id"]
         if run.get("plan_revision") != _digest(_read_chunk_records(root / "chunks.jsonl")):
             return False
         if run.get("glossary_revision") != _digest(_read_glossary(root / "glossary.tsv")):
             return False
-        return bool(run["check"] and run["check"].get("passed") is True
+        return bool(not any(run.get(key) for key in ('translation_commit', 'document_repairs',
+                                                     'recovery_candidates', 'recovery_missing'))
+                    and run["check"] and run["check"].get("passed") is True
                     and not run['check'].get('blocking')
                     and run['check'].get('bundle', run['bundle']) == run['bundle']
                     and run['check'].get('reading_version', run.get('reading_version')) == run.get('reading_version')
                     and not self._plan_status(source_id, run["plan_id"], bundle=run["bundle"])["pending"]
-                    and run["check"].get("content_revision") == self._content_revision(source_id, run))
+                    and run["check"].get("content_revision") == self._content_revision(source_id, run)
+                    and self._checked_document(source_id, run, run.get('reading_version'), run['check']))
 
     def resume(self, source_id: str, *, request_id: str, reading_version=None) -> dict:
         with _LOCK:
@@ -814,6 +845,7 @@ class ReadingCore:
             run.setdefault("attempt_history", []).append({
                 "attempt": run["attempt"], "status": run["status"],
                 "repair_rounds": run["repair_rounds"], "error": run.get("error")})
+            run.pop('error_id', None)
             run.update(request_id=request_id, attempt=uuid.uuid4().hex, writer_id=self.writer_id,
                        reading_version=reading_version,
                        status="running", error=None, timed_out=False, repair_rounds=0, transport_retries=0)
@@ -856,7 +888,7 @@ class ReadingCore:
             return run
 
     def fail(self, source_id: str, run_id: str, attempt: str, bundle: str, message: str, *,
-             timed_out: bool = False, translation_issue=None) -> None:
+             timed_out: bool = False, translation_issue=None, error_id=None) -> None:
         with _LOCK:
             try:
                 run = self._guard(source_id, run_id, attempt, bundle)
@@ -869,7 +901,7 @@ class ReadingCore:
                 run.update(status="commit_conflict", error=f"{exc.error_id}: {str(exc)}")
                 self._write(source_id, run)
                 return
-            run.update(status="failed", error=message[:500], timed_out=timed_out)
+            run.update(status="failed", error=message[:500], timed_out=timed_out, error_id=error_id)
             if translation_issue is not None:
                 run['translation_issue'] = translation_issue
             self._write(source_id, run)
@@ -994,7 +1026,7 @@ class ReadingCore:
         with _LOCK:
             run = self._guard(*identity)
             if (chunk_id not in run['check']['blocking']
-                    or run['check']['content_revision'] != self._content_revision(run['source_id'], run)):
+                    or not self._quality_matches(run)):
                 raise WorkspaceError('reading_repair_invalid', '修订需要与有效译文匹配的阻断意见。')
             chunk = self._repair_chunk(run, chunk_id)
             dispatch = reserve_repair(run, chunk, self._repair_baseline(run, chunk_id))
@@ -1051,39 +1083,268 @@ class ReadingCore:
                 return run
             self._validated_chunk_translation(run, chunk, translation, projection=projection and not repair)
             if repair:
-                ledger, entry = active_repair(run, chunk, self._repair_baseline(run, chunk_id), dispatch)
+                _, entry = active_repair(run, chunk, self._repair_baseline(run, chunk_id), dispatch)
                 if (not run['check'] or chunk_id not in run['check']['blocking']
-                        or run['check']['content_revision'] != self._content_revision(source_id, run)):
+                        or not self._quality_matches(run)):
                     raise WorkspaceError('reading_repair_invalid', '修订意见不适用于当前有效译文。')
                 review = normalize_quality_report(review, [{**chunk, 'translation': translation.strip()}])
                 if review['blocking']:
                     raise WorkspaceError('reading_repair_invalid', '修订尚有阻断阅读的质检意见。')
-                document = self._source_translation(source_id, bundle, run['reading_version'])
-                asset = document.load()
-                if asset:
-                    self._merge_document_repair(document, asset['segments'], chunk_id, chunk['source_lines'], translation.strip())
             record_path = self._root(source_id) / "reading" / "plans" / run["plan_id"] / "records" / f"{chunk_id}.json"
             record = _read_reading_record(record_path, chunk_id)
             record["translation"] = translation.strip()
-            record["translation_meta"] = {
-                "source_id": source_id, "bundle": bundle, "plan_id": run["plan_id"],
-                "chunk_id": chunk_id, "source_lines": chunk["source_lines"],
-                "source_hash": _digest(chunk["source_text"]),
-                "context_revision": run["context_revision"],
-                "glossary_revision": run["glossary_revision"],
-                "method": run["method"], "runtime": run["runtime"],
-                "revision": uuid.uuid4().hex,
-            }
-            _write_document(record_path, record)
+            record["translation_meta"] = self._translation_meta(run, chunk)
             if repair:
-                run.setdefault("document_repairs", {})[chunk_id] = (chunk["source_lines"], record["translation"])
-                self._apply_document_repairs(source_id, run)
-                run['check'] = self._versioned_check(run, replace_chunk_review(run['check'], chunk_id, review))
-                finish_repair(run, ledger, entry, 'accepted')
+                self._start_translation_commit(run, chunk, record, review=review, dispatch_id=entry['id'])
             else:
+                _write_document(record_path, record)
                 run.update(step='translate', check=None)
-            self._write(source_id, run)
+                self._write(source_id, run)
             return run
+
+    @staticmethod
+    def _translation_meta(run, chunk):
+        return {
+            **{key: run[key] for key in ('source_id', 'bundle', 'plan_id', 'context_revision',
+                                        'glossary_revision', 'method', 'runtime')},
+            'chunk_id': chunk['chunk_id'], 'source_lines': chunk['source_lines'],
+            'source_hash': _digest(chunk['source_text']), 'revision': uuid.uuid4().hex,
+        }
+
+    def _start_translation_commit(self, run, chunk, record, *, review=None, dispatch_id=None,
+                                  update_document=True, recovered=False):
+        chunk_id = chunk['chunk_id']
+        source_id = run['source_id']
+        root = self._root(source_id) / 'reading' / 'plans' / run['plan_id']
+        document = self._source_translation(source_id, run['bundle'], run['reading_version'])
+        asset = document.load()
+        baseline = self._document_revision(document, asset)
+        replacement = baseline
+        if asset and update_document:
+            segments = self._merge_document_repair(document, asset['segments'], chunk_id,
+                                                   chunk['source_lines'], record['translation'])
+            replacement = _digest(segments)
+        candidate = {key: record[key] for key in ('translation', 'translation_meta')}
+        run['translation_commit'] = {
+            'source_id': source_id, 'bundle': run['bundle'], 'reading_version': run['reading_version'],
+            'plan_id': run['plan_id'], 'chunk_id': chunk_id, 'source_lines': chunk['source_lines'],
+            'attempt': run['attempt'], 'dispatch_id': dispatch_id, 'review': review, 'candidate': candidate,
+            'recovered': recovered,
+            'record_baseline': _digest(self._record_revision(root, chunk_id)), 'record_candidate': _digest(candidate),
+            'document_baseline': baseline, 'document_candidate': replacement,
+        }
+        self._write(source_id, run)
+        self._complete_translation_commit(run)
+
+    def _complete_translation_commit(self, run):
+        intent = run['translation_commit']
+        source_id = run['source_id']
+        chunk_id = intent['chunk_id']
+        chunk = self._repair_chunk(run, chunk_id)
+        root = self._root(source_id) / 'reading' / 'plans' / run['plan_id']
+        record_revision = _digest(self._record_revision(root, chunk_id))
+        document = self._source_translation(source_id, run['bundle'], run['reading_version'])
+        asset = document.load()
+        full_revision = self._document_revision(document, asset)
+        candidate = intent['candidate']
+        scope = ('source_id', 'bundle', 'reading_version', 'plan_id')
+        conflict = (any(intent[key] != run[key] for key in scope) or intent['source_lines'] != chunk['source_lines']
+                    or _digest(candidate) != intent['record_candidate']
+                    or record_revision not in (intent['record_baseline'], intent['record_candidate'])
+                    or full_revision not in (intent['document_baseline'], intent['document_candidate']))
+        segments = None
+        if not conflict and full_revision != intent['document_candidate']:
+            try:
+                segments = self._merge_document_repair(document, asset['segments'], chunk_id,
+                                                       chunk['source_lines'], candidate['translation'])
+                conflict = _digest(segments) != intent['document_candidate']
+            except WorkspaceError:
+                conflict = True
+        if conflict:
+            self._quarantine_translation(run, chunk, candidate['translation'], 'commit_conflict',
+                                         '修订提交时目标版本已变化，已隔离修订稿并重新核查译文。')
+            run['check'] = None
+            run['translation_recovery_required'] = chunk_id
+            run.get('recovery_candidates', {}).pop(chunk_id, None)
+        else:
+            if record_revision != intent['record_candidate']:
+                path = root / 'records' / f'{chunk_id}.json'
+                record = _read_reading_record(path, chunk_id)
+                _write_document(path, {**record, **candidate})
+            if segments is not None:
+                document.save(segments, run_id=run['run_id'])
+            if intent['review'] is not None and run.get('check'):
+                run['check'] = self._versioned_check(run, replace_chunk_review(run['check'], chunk_id, intent['review']))
+            if intent['recovered']:
+                run['recovery_candidates'].pop(chunk_id)
+                run.get('recovery_opinions', {}).pop(chunk_id, None)
+                run['translation_recovery'][chunk_id].update(
+                    disposition='verified', message='历史修订已通过结构校验和语义复核。')
+            if intent['dispatch_id']:
+                run.get('recovery_missing', {}).pop(chunk_id, None)
+        if intent['dispatch_id']:
+            ledger = run['repair_ledger'][repair_scope(run, chunk)]
+            entry = next(entry for entry in ledger['entries'] if entry['id'] == intent['dispatch_id'])
+            disposition = 'accepted' if run['check'] else 'commit_conflict'
+            finish_repair(run, ledger, entry, disposition)
+        run.pop('translation_commit')
+        self._write(source_id, run)
+
+    def _quarantine_translation(self, run, chunk, text, category, message):
+        scope = {key: run[key] for key in ('source_id', 'run_id', 'bundle', 'reading_version', 'plan_id')}
+        data = {**scope, 'chunk_id': chunk['chunk_id'], 'source_lines': chunk['source_lines'],
+                'text': text, 'reason': category}
+        root = self._root(run['source_id']) / 'reading' / 'conflicts'
+        _write_document(root / f"translation-{_digest(data)}.json", data)
+        run.setdefault('translation_recovery', {})[chunk['chunk_id']] = {
+            'chunk_id': chunk['chunk_id'], 'source_lines': chunk['source_lines'], 'stage': 'repair',
+            'severity': 'blocking', 'category': category, 'disposition': 'quarantined', 'message': message}
+
+    def reconcile_translations(self, identity):
+        """Replay the current intent and reconcile records written by older Hosts."""
+        with _LOCK:
+            run = self._guard(*identity)
+            if run.get('translation_commit'):
+                self._complete_translation_commit(run)
+            if self.source_language(run['source_id'], reading_version=run['reading_version']) == 'zh':
+                return run
+            source_id = run['source_id']
+            document = self._source_translation(source_id, run['bundle'], run['reading_version'])
+            asset = document.load()
+            queued = run.get('document_repairs', {})
+            recovering = run.get('translation_recovery_required')
+            mapped = bool(asset or document.path.is_file() or queued or run.get('mapped_translation')
+                          or (run.get('check') or {}).get('document_revision'))
+            for chunk in self._prepared_chunks(run):
+                chunk_id = chunk['chunk_id']
+                if chunk['status'] == 'source_ready' or chunk_id in run.get('recovery_missing', {}):
+                    continue
+                saved = chunk['translation']
+                start, end = document.interval(chunk['source_lines'])
+                projected = document.render(asset['segments'], start, end) if asset else None
+                if chunk_id not in queued and (saved is None or saved == projected) and chunk_id != recovering:
+                    continue
+                if not mapped and self._structural_issue(run, chunk, saved) is None:
+                    continue
+                issue = self._structural_issue(run, chunk, saved)
+                # A projection spanning an older Plan boundary can still be
+                # displayed by that Plan. A recovery baseline must match the
+                # exact canonical extent of the damaged record.
+                baseline_issue = self._structural_issue(run, chunk, projected)
+                if asset and any(
+                    document.source.markdown[first:start].strip() or document.source.markdown[end:last].strip()
+                    for first, last in (segment['sourceOffsets'] for segment in asset['segments'])
+                    if first < end and start < last
+                ):
+                    baseline_issue = {'category': 'source_range'}
+                candidate = queued.get(chunk_id, (chunk['source_lines'], saved))
+                if chunk_id == recovering:
+                    candidate = (chunk['source_lines'], None)
+                if chunk_id in queued or asset or issue or chunk_id == recovering:
+                    self._inspect_legacy_candidate(run, chunk, document, asset, candidate)
+                if projected is None and not asset and issue is None and chunk_id not in queued and chunk_id != recovering:
+                    continue
+                if baseline_issue:
+                    if asset and baseline_issue['category'] == 'source_range':
+                        run['recover_mapping'] = True
+                    # Keep coverage while generating just this range through
+                    # the durable repair budget. It cannot be certified until
+                    # an actual replacement passes targeted review.
+                    projected = chunk['source_text'].strip()
+                    run.setdefault('recovery_missing', {})[chunk_id] = {
+                        'category': 'meaning', 'message': '缺少可验证的基线译文，需要重新翻译这个小段。',
+                        'source_lines': chunk['source_lines'], 'source_quote': projected[:160],
+                        'translation_quote': projected[:160],
+                    }
+                    run.get('recovery_candidates', {}).pop(chunk_id, None)
+                if projected != saved:
+                    self._start_translation_commit(run, chunk,
+                        {'translation': projected, 'translation_meta': self._translation_meta(run, chunk)},
+                        update_document=False)
+                if chunk_id in queued:
+                    queued.pop(chunk_id)
+                if chunk_id == recovering:
+                    run.pop('translation_recovery_required', None)
+                self._write(source_id, run)
+            if mapped and (not asset or run.get('recover_mapping')):
+                # Persist the recovery decision before replacing an unavailable
+                # mapping. Existing good records supply its unaffected ranges.
+                run['mapped_translation'] = True
+                self._write(source_id, run)
+                segments = self._document_segments(source_id, run['plan_id'], document, keep_original=True)
+                document.save(segments, run_id=run['run_id'])
+                run.pop('recover_mapping', None)
+                self._write(source_id, run)
+            if not queued and 'document_repairs' in run:
+                run.pop('document_repairs')
+                self._write(source_id, run)
+            return run
+
+    def _structural_issue(self, run, chunk, text):
+        try:
+            self._validated_chunk_translation(run, chunk, text)
+        except TranslationIssue as issue:
+            return issue.issue
+        return None
+
+    def _inspect_legacy_candidate(self, run, chunk, document, asset, candidate):
+        chunk_id = chunk['chunk_id']
+        lines, text = candidate
+        if text is None:
+            return
+        saved_check = run.get('check') or {}
+        issues = [item['message'] for severity in SEVERITIES
+                  for item in saved_check.get(severity, {}).get(chunk_id, [])]
+        if not issues:
+            prior = saved_check.get('issues', {}).get(chunk_id, [])
+            issues = prior if isinstance(prior, list) else [prior]
+        if issues:
+            run.setdefault('recovery_opinions', {}).setdefault(chunk_id, issues)
+        issue = self._structural_issue(run, chunk, text)
+        if lines != chunk['source_lines']:
+            issue = {'category': 'source_range', 'message': '历史修订的原文范围与当前小段不符。'}
+        if not issue and asset:
+            try:
+                self._merge_document_repair(document, asset['segments'], chunk_id, lines, text)
+            except WorkspaceError:
+                issue = {'category': 'source_range', 'message': '历史修订跨越已有译段的原文范围。'}
+        if issue:
+            labels = {'inline_math': '行内公式', 'block_math': '块级公式', 'image': '图片引用',
+                      'verbatim': '逐字保留内容', 'heading_level': '标题层级'}
+            label = labels.get(issue['category'], '源译对齐')
+            self._quarantine_translation(run, chunk, text, issue['category'],
+                                         f'历史修订的{label}校验未通过，已隔离。')
+            return
+        run.setdefault('recovery_candidates', {})[chunk_id] = {'translation': text}
+        run.setdefault('translation_recovery', {})[chunk_id] = {
+            'chunk_id': chunk_id, 'source_lines': lines, 'stage': 'repair', 'severity': 'advisory',
+            'category': 'legacy_candidate', 'disposition': 'pending_review', 'message': '历史修订已通过结构校验，等待语义复核。'}
+
+    @staticmethod
+    def _legacy_opinions(run, chunk):
+        key = chunk['chunk_id']
+        messages = run.get('recovery_opinions', {}).get(key, [])
+        return normalize_quality_report(
+            {'passed': not messages, 'issues': {key: messages}, 'coverage': [key]}, [chunk])
+
+    def commit_recovered_translation(self, identity, chunk_id, stored, report, *, basis):
+        with _LOCK:
+            run = self._guard(*identity)
+            if run.get('recovery_candidates', {}).get(chunk_id) != stored or basis != self._check_basis(run['source_id'], run):
+                raise WorkspaceError('reading_repair_changed', '复核历史修订期间有效译文发生变化。')
+            chunk = self._repair_chunk(run, chunk_id)
+            proposed = {**chunk, 'translation': stored['translation']}
+            review = normalize_quality_report(report, [proposed])
+            if review['blocking']:
+                self._quarantine_translation(run, chunk, stored['translation'], review['blocking'][chunk_id][0]['category'],
+                                             '历史修订的语义复核未通过，已隔离。')
+                run['recovery_candidates'].pop(chunk_id)
+                self._write(run['source_id'], run)
+            else:
+                self._start_translation_commit(run, chunk,
+                    {'translation': proposed['translation'], 'translation_meta': self._translation_meta(run, chunk)},
+                    review=review, recovered=True)
+            return run, self._repair_chunk(run, chunk_id)
 
     def begin_check(self, identity):
         with _LOCK:
@@ -1091,34 +1352,52 @@ class ReadingCore:
             run.pop('translation_issue', None)
             run['step'] = 'check'
             self._write(run['source_id'], run)
-            return run, self._prepared_chunks(run), self._content_revision(run['source_id'], run)
+            return run, self._prepared_chunks(run), self._check_basis(run['source_id'], run)
 
     def _prepared_chunks(self, run):
         path = self._root(run['source_id']) / 'reading' / 'plans' / run['plan_id'] / 'chunks.jsonl'
         return [self._repair_chunk(run, chunk['chunk_id']) for chunk in _read_chunk_records(path)]
 
     def commit_check(self, source_id: str, run_id: str, attempt: str, bundle: str, report: dict,
-                     *, basis: str) -> dict:
+                     *, basis: tuple) -> dict:
         with _LOCK:
             run = self._guard_candidate(source_id, run_id, attempt, bundle, "check", report)
             if self._plan_status(source_id, run["plan_id"], bundle=run["bundle"])["pending"]:
                 raise WorkspaceError("reading_translation_missing", "Required translations are missing")
-            if basis != self._content_revision(source_id, run):
+            if basis != self._check_basis(source_id, run):
                 raise WorkspaceError('reading_repair_changed', '质检期间有效译文发生变化。')
             prepared = self._prepared_chunks(run)
-            run['check'] = self._versioned_check(run, normalize_quality_report(report, prepared))
+            normalized = normalize_quality_report(report, prepared)
+            for chunk in prepared:
+                key = chunk['chunk_id']
+                if key not in run.get('recovery_opinions', {}):
+                    continue
+                original = self._legacy_opinions(run, chunk)
+                for severity in ('advisory', 'source_issues'):
+                    if original[severity].get(key) and key not in normalized[severity]:
+                        normalized[severity][key] = original[severity][key]
+                if key not in run.get('recovery_candidates', {}):
+                    run['recovery_opinions'].pop(key)
+            for chunk_id, issue in run.get('recovery_missing', {}).items():
+                if chunk_id not in normalized['blocking']:
+                    normalized['blocking'][chunk_id] = [{**issue, 'severity': 'blocking'}]
+            run['check'] = self._versioned_check(run, quality_report(normalized, normalized['coverage']))
             run['step'] = 'repair'
-            if run['check']['passed']:
+            if run['check']['passed'] and not run.get('recovery_candidates'):
                 self._publish_check(source_id, run)
             self._write(source_id, run)
             return run
 
     def _versioned_check(self, run, report):
+        content, document = self._check_basis(run['source_id'], run)
         return {**report, 'bundle': run['bundle'], 'reading_version': run['reading_version'],
-                'content_revision': self._content_revision(run['source_id'], run)}
+                'content_revision': content, 'document_revision': document}
+
+    def _quality_matches(self, run):
+        return (run['check']['content_revision'], run['check'].get('document_revision')) == self._check_basis(
+            run['source_id'], run)
 
     def _publish_check(self, source_id, run):
-        self._apply_document_repairs(source_id, run)
         bundle = run['bundle']
         root = self._root(source_id)
         provenance = root / 'reading' / 'plans' / run['plan_id'] / 'provenance.json'
@@ -1132,6 +1411,7 @@ class ReadingCore:
             'bundle': bundle, 'plan_id': run['plan_id'], 'plan_revision': run['plan_revision'],
             'glossary_revision': run['glossary_revision'], 'context_revision': run['context_revision'],
             'content_revision': run['check']['content_revision'],
+            'document_revision': run['check']['document_revision'],
             'has_quality_findings': bool(run['check']['advisory'] or run['check']['source_issues'])}
         run.update(status='ready', step='ready')
 
@@ -1139,7 +1419,7 @@ class ReadingCore:
         with _LOCK:
             run = self._guard(*identity)
             source_id = run['source_id']
-            if run['check']['content_revision'] != self._content_revision(source_id, run):
+            if not self._quality_matches(run):
                 raise WorkspaceError('reading_repair_changed', '质检之后有效译文发生变化。')
             if run['check']['blocking']:
                 messages = []
@@ -1340,6 +1620,24 @@ class ReadingApplication:
                                                       "issue": exc.issue, "message": str(exc)})
                     raise
 
+    def _review_recovered_translations(self, identity, run, prepared, glossary, notify):
+        for index, chunk in enumerate(prepared):
+            key = chunk['chunk_id']
+            candidate = run.get('recovery_candidates', {}).get(key)
+            if candidate is None:
+                continue
+            original = self.core._legacy_opinions(run, chunk)
+            basis = self.core._check_basis(run['source_id'], run)
+            proposed = {**chunk, 'translation': candidate['translation'],
+                        'repair_review': {'original_issues': [issue for severity in SEVERITIES
+                                                              for issue in original[severity].get(key, [])],
+                                          'baseline_translation': chunk['translation']}}
+            review = self._call(run, self.runtime.check, source_id=run['source_id'],
+                                chunks=[proposed], context=run['context'], glossary=glossary)
+            run, prepared[index] = self.core.commit_recovered_translation(identity, key, candidate, review, basis=basis)
+            notify()
+        return run
+
     def _repair_translations(self, run, prepared, glossary, notify):
         identity = (run['source_id'], run['run_id'], run['attempt'], run['bundle'])
         for index, chunk in enumerate(prepared):
@@ -1448,6 +1746,8 @@ class ReadingApplication:
             root = self.core._root(source_id) / "reading" / "plans" / run["plan_id"]
             chunks = _read_chunk_records(root / "chunks.jsonl")
             glossary = _read_glossary(root / "glossary.tsv")
+            identity = (source_id, run_id, attempt, bundle)
+            run = self.core.reconcile_translations(identity)
             document, asset = self._prepare_document(source_id, run, glossary, notify)
             segments = asset["segments"] if asset else None
             pending = self.core._plan_status(source_id, run["plan_id"], bundle=bundle)["pending"]
@@ -1467,28 +1767,39 @@ class ReadingApplication:
                 run = self.core.commit_translation(source_id, run_id, attempt, bundle, chunk_id, translation,
                                                    projection=document is not None)
                 notify()
-            if self.core._check_valid(source_id, run):
+            if self.core._check_valid(source_id, run) and not run.get('recovery_candidates'):
+                self.core.complete_repairs(identity)
+                notify()
                 return self.core.status(source_id, reading_version=reading_version)
-            identity = (source_id, run_id, attempt, bundle)
             run, prepared, basis = self.core.begin_check(identity)
             notify()
-            if self._reuses_checked_translation(source_id, run, document, asset):
+            if not run.get('recovery_candidates') and not run.get('recovery_missing') and self._reuses_checked_translation(
+                    source_id, run, document, asset):
                 self.core.commit_check(source_id, run_id, attempt, bundle,
                                        {"passed": True, "issues": {}, "coverage": [chunk["chunk_id"] for chunk in chunks]},
                                        basis=basis)
                 notify()
                 return self.core.status(source_id, reading_version=reading_version)
-            report = self._call(run, self.runtime.check, source_id=source_id, chunks=prepared,
+            check_chunks = []
+            for chunk in prepared:
+                original = self.core._legacy_opinions(run, chunk)
+                issues = [issue for severity in SEVERITIES for issue in original[severity].get(chunk['chunk_id'], [])]
+                check_chunks.append({**chunk, 'repair_review': {'original_issues': issues,
+                                                                 'baseline_translation': chunk['translation']}}
+                                    if issues else chunk)
+            report = self._call(run, self.runtime.check, source_id=source_id, chunks=check_chunks,
                                 context=run['context'], glossary=glossary)
             run = self.core.commit_check(*identity, report, basis=basis)
             notify()
             if run['status'] != 'ready':
+                run = self._review_recovered_translations(identity, run, prepared, glossary, notify)
                 self._repair_translations(run, prepared, glossary, notify)
             return self.core.status(source_id, reading_version=reading_version)
         except Exception as exc:
             self.core.fail(source_id, run_id, attempt, bundle, str(exc),
                            timed_out=isinstance(exc, TimeoutError) or isinstance(exc.__cause__, TimeoutError),
-                           translation_issue=exc.issue if isinstance(exc, TranslationIssue) else None)
+                           translation_issue=exc.issue if isinstance(exc, TranslationIssue) else None,
+                           error_id=getattr(exc, 'error_id', None))
             raise
 
 

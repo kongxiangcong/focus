@@ -1,4 +1,4 @@
-import type { ReadingPreparation } from "@focus/reader-contracts";
+import type { ReadingPreparation, ReadingPreparationDiagnostic } from "@focus/reader-contracts";
 
 const steps: Record<string, string> = {
   context: "正在分析全文", plan: "正在生成计划", document: "正在翻译正文", translate: "正在翻译", check: "正在检查", repair: "正在修订译文",
@@ -34,4 +34,20 @@ export function preparationText(preparation: ReadingPreparation, subject = prepa
   }
   const status = failures[preparation.status] ?? "准备未完成";
   return `${subject}${status}${preparation.error ? ` · ${preparation.error}` : ""}`;
+}
+
+const diagnosticStages: Record<string, string> = {
+  context: "全文分析", plan: "精读计划", document: "正文翻译", translate: "小段翻译", check: "译文质检", repair: "译文修订",
+};
+const dispositions: Record<string, string> = {
+  exhausted: "已用完修订次数", quarantined: "已隔离", pending_review: "待语义复核",
+  verified: "已通过复核", structure_rejected: "结构校验未通过",
+};
+
+export function preparationDiagnosticText(finding: ReadingPreparationDiagnostic) {
+  const severity = { blocking: "阻断阅读", advisory: "建议", source_issues: "原文问题" }[finding.severity];
+  const location = finding.source_lines ? `原文 ${finding.source_lines[0]}–${finding.source_lines[1]} 行` : null;
+  return [diagnosticStages[finding.stage] ?? "阅读准备", severity, finding.chunk_id, location,
+    finding.attempts > 0 ? `${finding.attempts} 次` : null,
+    dispositions[finding.disposition], finding.message].filter(Boolean).join(" · ");
 }

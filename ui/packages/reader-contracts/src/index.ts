@@ -291,7 +291,23 @@ export interface ReadingWindow {
   noteOperation?: SourceNoteOperation | null;
 }
 
+export interface ReadingPreparationDiagnostic {
+  stage: string;
+  source_id: string;
+  bundle: string;
+  reading_version: number;
+  chunk_id?: string | null;
+  source_lines?: readonly [number, number] | null;
+  category: string;
+  severity: "blocking" | "advisory" | "source_issues";
+  attempts: number;
+  disposition: string;
+  message: string;
+}
+
 export interface ReadingPreparation {
+  reading_version?: number;
+  diagnostics?: readonly ReadingPreparationDiagnostic[];
   document_batch?: {
     index: number;
     total: number;
@@ -473,7 +489,7 @@ export interface ProcessingBatch {
     itemId: string; fileName: string; sourceId: string | null;
     status: "queued" | "processing" | "completed" | "failed" | "cancelled" | "partial" | "deleted";
     ingestionStatus: string; blog: BlogStatus | null;
-    error: { error_id: string; message: string } | null;
+    error: { error_id: string; message: string; diagnostics?: readonly ReadingPreparationDiagnostic[] } | null;
     remoteReference?: boolean;
     parserBackend?: "local-mineru" | "cloud";
     selectionReason?: string;

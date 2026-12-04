@@ -23,6 +23,7 @@ from .backend_setup import BackendSetup
 from .progress import CORE_LABELS, activity_label
 from core import INGESTION_SERVICES, BlogApplication, IngestionApplication, AutoMinerUParser
 from core.reading_application import ReadingApplication
+from core.reading_diagnostics import ReadingPreparationError
 from core.reading_workspace import has_started_reading
 from core.reading_progress import ReadingProgress, ProgressApplication
 from core.processing_application import ProcessingApplication, supports_ingestion_blog
@@ -410,6 +411,7 @@ class HostService:
                 state_stamp,
                 self._path_stamp(path),
                 self._path_stamp(root / 'source.json'),
+                self._path_stamp(root / 'reading' / 'translations' / f'{selected_version(selected_state, source_id)}.json'),
                 bool(self.reading_workers.get(source_id) and self.reading_workers[source_id].is_alive()),
             )
             preparation = self._memo_disk(
@@ -418,7 +420,7 @@ class HostService:
             if preparation:
                 preparations[source_id] = {key: preparation.get(key) for key in
                     ('source_id', 'status', 'step', 'total', 'completed', 'ready', 'error', 'plan_id', 'run_id', 'attempt',
-                     'glossary_revision',
+                     'glossary_revision', 'reading_version', 'diagnostics',
                      'selected_plan_id', 'selected_ready', 'candidate')}
                 projected = preparations[source_id]
                 if preparation.get('document_batch') and preparation['step'] == 'document':
@@ -1284,14 +1286,18 @@ class HostService:
                 self.resume_preparation(source_id, request_id=request_id)
             else:
                 self.prepare_reading(source_id, request_id=request_id)
-            worker = self.reading_workers.get(source_id)
+            reading_version = self.reading_app.core._reading_version(source_id)
 
         def wait_for_translation():
-            if worker:
+            while True:
+                with self.lock:
+                    result = self.reading_app.status(source_id, reading_version=reading_version) or {}
+                    if result.get('ready') or result.get('selected_ready'):
+                        return
+                    worker = self.reading_workers.get(source_id)
+                    if not worker or not worker.is_alive() or self.reading_worker_versions.get(source_id) != reading_version:
+                        raise ReadingPreparationError(result)
                 worker.join()
-            result = self.reading_app.status(source_id)
-            if not result or not (result['ready'] or result['selected_ready']):
-                raise WorkspaceError('translation_failed', '译文准备未完成，可重试未完成步骤。')
         return wait_for_translation
 
     def _processing_app(self):
@@ -2144,7 +2150,9 @@ class HostService:
                 reading_version = selected_version(state, source_id)
                 if payload.get('readingVersion', reading_version) != reading_version:
                     raise WorkspaceError('reading_version_changed', '此讨论属于另一阅读轮次。')
-                if pending_reset(state, source_id, reading_version):
+                preparation = self.reading_app.status(source_id, reading_version=reading_version)
+                if pending_reset(state, source_id, reading_version) or (preparation and not (
+                        preparation['selected_ready'] or (preparation['ready'] and not preparation['candidate']))):
                     raise WorkspaceError('reading_not_ready', '当前轮次仍在准备，请完成后再开始对话。')
                 reference_snapshot = self.core.reference(receipt) if receipt is not None else None
                 if receipt is not None and receipt.get('sourceId') != source_id:

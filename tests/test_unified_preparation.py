@@ -1,4 +1,5 @@
 """Unified preparation through the production upload and reading HTTP routes."""
+import http.client
 import json
 import threading
 import time
@@ -105,7 +106,7 @@ class UnifiedPreparationTests(unittest.TestCase):
         self.addCleanup(runtime.continue_check.set)
         self.addCleanup(runtime.continue_context.set)
 
-    def test_upload_publishes_mapped_translation_before_both_reading_modes_open(self):
+    def test_upload_keeps_mapped_translation_unready_until_both_reading_modes_can_open(self):
         self.use_runtime(PausedReading())
         try:
             route = self.upload('demonstration.md', b'# Demonstration\n\nAn independent translation.\n')
@@ -120,7 +121,7 @@ class UnifiedPreparationTests(unittest.TestCase):
             self.reading.continue_context.set()
             self.assertTrue(self.reading.check_started.wait(8))
             translated = self.request('GET', route + '/document')
-            self.assertEqual('ready', translated['translation']['status'])
+            self.assertEqual('running', translated['translation']['status'])
             heading, prose = translated['translation']['segments']
             self.assertEqual(('# 演示', '独立译文。'), (heading['text'], prose['text']))
             self.assertEqual([3, 3], prose['sourceLines'])
@@ -245,6 +246,96 @@ class UnifiedPreparationTests(unittest.TestCase):
         runtime.continue_check.set()
         self.assertTrue(self.wait_ready(route)['ready'])
         self.assertEqual(6, len(feedback))
+
+    def test_batch_retry_keeps_public_original_and_blog_while_specific_translation_findings_change(self):
+        class Review(PausedReading):
+            advisory_only = False
+            retry_started = threading.Event()
+            continue_retry = threading.Event()
+            proposed = '本轮候选译文仅能在修订执行路径内查看。'
+
+            def check(self, *, chunks, **kwargs):
+                coverage = [chunk['chunk_id'] for chunk in chunks]
+                if self.advisory_only:
+                    self.retry_started.set()
+                    if not self.continue_retry.wait(8):
+                        raise TimeoutError('Test did not release recovery')
+                message = '删掉多余空格。' if self.advisory_only else '结论的方向颠倒了。'
+                return {'passed': False, 'coverage': coverage, 'issues': {coverage[0]: message}}
+
+            def translate(self, *, chunk, **kwargs):
+                self.calls.append('repair')
+                return chunk['source_text'] + '\n\n' + self.proposed
+
+        runtime = Review()
+        self.use_runtime(runtime)
+        try:
+            original = b'%PDF translation recovery original'
+            route = self.upload_pdf_with_blog(original)
+            runtime.continue_context.set()
+            batch, = self.request('GET', '/library/batches')
+            item, = ingestion.SingleIngestionTests.wait_batch(self, batch['batchId'])['items']
+            error = item['error']
+            self.assertEqual('translation_failed', error['error_id'])
+            finding, = error['diagnostics']
+            self.assertEqual(('repair', 'reversal', 'blocking', 3, 'exhausted'),
+                tuple(finding[key] for key in ('stage', 'category', 'severity', 'attempts', 'disposition')))
+            self.assertEqual(item['sourceId'], finding['source_id'])
+            self.assertEqual(1, finding['reading_version'])
+            self.assertEqual('chunk-001', finding['chunk_id'])
+            self.assertNotIn(runtime.proposed, str(error))
+            failed = self.request('GET', route + '/preparation')
+            self.assertEqual(error['diagnostics'], failed['diagnostics'])
+            self.assertFalse(failed['ready'] or failed['selected_ready'])
+            self.assertNotEqual('ready', self.request('GET', route + '/document')['translation']['status'])
+            self.assertEqual(original, self.asset(route + '/original'))
+            blog = self.asset(route + '/blog/html')
+            self.assertIn(b'<html', blog)
+            blog_status = self.request('GET', route + '/blog')
+            runtime.advisory_only = True
+            self.request('POST', '/library/batches/' + batch['batchId'] + '/retry-item',
+                         {'requestId': 'retry-specific-translation-finding', 'itemId': item['itemId']})
+            self.assertTrue(runtime.retry_started.wait(8))
+            restoring = self.request('GET', route + '/preparation')
+            self.assertNotEqual(failed['attempt'], restoring['attempt'])
+            for request_id in ('resume-during-batch', 'resume-during-batch', 'repeat-source-resume'):
+                response = self.request('POST', route + '/preparation/resume', {'requestId': request_id})
+                self.assertEqual(restoring['attempt'], response['preparations'][item['sourceId']]['attempt'])
+            runtime.continue_retry.set()
+            self.assertEqual('completed', ingestion.SingleIngestionTests.wait_batch(self, batch['batchId'])['status'])
+            ready = self.request('GET', route + '/preparation')
+            self.assertTrue(ready['ready'])
+            self.assertEqual(['advisory'], [row['severity'] for row in ready['diagnostics']])
+            self.assertEqual('ready', self.request('GET', route + '/document')['translation']['status'])
+            opened = self.request('POST', route + '/open', {'requestId': 'open-advisory-only-reading'})
+            self.assertTrue(opened['preparations'][item['sourceId']]['ready'])
+            self.assertEqual(original, self.asset(route + '/original'))
+            self.assertEqual(blog, self.asset(route + '/blog/html'))
+            self.assertEqual(blog_status, self.request('GET', route + '/blog'))
+            self.assertEqual(1, runtime.calls.count('document'))
+            self.assertEqual(3, runtime.calls.count('repair'))
+            self.assertEqual(1, len(self.runtime.calls))
+        finally:
+            runtime.continue_context.set()
+            runtime.continue_retry.set()
+
+    def asset(self, route):
+        connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+        try:
+            connection.request('GET', route)
+            response = connection.getresponse()
+            self.assertEqual(200, response.status)
+            return response.read()
+        finally:
+            connection.close()
+
+    def upload_pdf_with_blog(self, content):
+        item = self.request('POST', '/library/inbox?name=recovery.pdf', content)
+        self.request('POST', '/library/batches', {'itemIds': [item['item_id']],
+            'requestId': 'upload-diagnostics-recovery', 'generateBlog': True, 'prepareReading': True})
+        self.assertTrue(self.reading.context_started.wait(8))
+        source, = self.request('GET', '/library/sources')
+        return '/library/sources/' + source['sourceId']
 
     def test_pdf_upload_uses_the_same_readiness_gate(self):
         self.assert_upload_ready('article.pdf', b'%PDF test original')

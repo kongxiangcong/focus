@@ -2,8 +2,8 @@ import { createPortal } from "react-dom";
 import { Fragment } from "react";
 import { NavigationResize } from "./NavigationResize";
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createReaderId, type BlogArtifactName, type BlogArtifactStatus, type BlogRegenerationTarget, type BlogStatus, type IngestionItem, type ProcessingBatch, type SourceDeletionImpact, type LibrarySource, type LibraryTopic, type ReaderHost, type ReaderHostResult, type ReadingVersion, type ReadingWindow } from "@focus/reader-contracts";
-import { FocusReader, AgentControls, readingFontSizes, preparationFailed as hasPreparationFailure, preparationStepText, preparationText, useEvidenceNavigation, BookOpen, ChatBubble, DocText, ReaderConfirmation, type ReaderConfirmationInput, type ReadingMode } from "@focus/reader-ui";
+import { createReaderId, type BlogArtifactName, type BlogArtifactStatus, type BlogRegenerationTarget, type BlogStatus, type IngestionItem, type ProcessingBatch, type SourceDeletionImpact, type LibrarySource, type LibraryTopic, type ReaderHost, type ReaderHostResult, type ReadingPreparationDiagnostic, type ReadingVersion, type ReadingWindow } from "@focus/reader-contracts";
+import { FocusReader, AgentControls, readingFontSizes, preparationDiagnosticText, preparationFailed as hasPreparationFailure, preparationStepText, preparationText, useEvidenceNavigation, BookOpen, ChatBubble, DocText, ReaderConfirmation, type ReaderConfirmationInput, type ReadingMode } from "@focus/reader-ui";
 import { BackendSetupPanel } from "./BackendSetupPanel";
 import { WorkspaceSelection } from './WorkspaceSelection';
 import { UploadTopicPicker } from "./UploadTopicPicker";
@@ -39,6 +39,14 @@ type Status = "danger" | "success" | "warning";
 const statusGlyph: Record<Status, string> = { danger: "!", success: "✓", warning: "⚠︎" };
 function StatusIcon({ status }: { status: Status }) {
   return <span className="workspace-status-icon" aria-hidden="true">{statusGlyph[status]}</span>;
+}
+
+function PreparationFindings({ findings }: { findings?: readonly ReadingPreparationDiagnostic[] }) {
+  if (!findings?.length) return null;
+  return <ul aria-label="译文质检结果">{findings.map(finding =>
+    <li key={`${finding.stage}:${finding.chunk_id}:${finding.source_lines}:${finding.category}:${finding.disposition}:${finding.message}`}>
+      {preparationDiagnosticText(finding)}
+    </li>)}</ul>;
 }
 
 export function WorkspaceApp({ host }: { host: ReaderHost }) {
@@ -402,12 +410,14 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   }
   function preparationNotice(sourceId: string) {
     const prepared = view?.preparations?.[sourceId];
-    if (!prepared || prepared.ready || preparationHidden(sourceId)) return null;
+    if (!prepared || preparationHidden(sourceId)) return null;
+    if (prepared.ready) return <PreparationFindings findings={prepared.diagnostics} />;
     return <section className="preparation-notice" data-workspace-status="warning" aria-label="准备阅读状态">
       <div className="preparation-notice-heading">
         <p role="status"><StatusIcon status="warning" />{preparationText(prepared)}</p>
         {preparationFailed(sourceId) && prepared.attempt && host.dismissPreparation && <button className="preparation-dismiss" aria-label="关闭准备阅读提示" title="关闭这次状态提示" onClick={() => void dismissPreparation(sourceId)}>×</button>}
       </div>
+      <PreparationFindings findings={prepared.diagnostics} />
       {preparationFailed(sourceId) && (host.resumePreparation || host.replanSource) && <button disabled={!!busy || active} onClick={() => void retryPreparation(sourceId)}>{prepared.document_batch?.completed ? "从断点重试" : "重试"}</button>}
     </section>;
   }
@@ -833,6 +843,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
           <small>{item.status === "deleted" ? "原处理授权已失效" : item.ingestionStatus === "completed" ? "解析完成" : "解析：" + (statusText[item.ingestionStatus as IngestionItem["status"]] ?? "待处理")}{item.blog ? " · 博客：" + ({ running: "生成中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" }[item.blog.runStatus ?? ""] ?? "待生成") : ""}</small>
           {item.parserBackend && <small>{item.parserBackend === "local-mineru" ? "本地 MinerU" : "远端 MinerU API"}{item.selectionReason ? ` · ${item.selectionReason}` : ""}{item.parserProgress?.status ? ` · ${item.parserProgress.status === "queued" ? "排队中" : "解析中"}` : ""}{typeof item.parserProgress?.percent === "number" ? ` · ${Math.round(item.parserProgress.percent)}%` : ""}</small>}
           {item.error && <p>{item.error.message}</p>}
+          <PreparationFindings findings={item.error?.diagnostics} />
           {item.status === "processing" && <button disabled={!!busy || !host.controlBatch} onClick={() => void controlBatch(batch.batchId, "cancel-item", item.itemId)}>取消此项</button>}
           {item.status === "queued" && <button disabled={!!busy || !host.controlBatch} onClick={() => void controlBatch(batch.batchId, "remove-item", item.itemId)}>移出队列</button>}
           {["failed", "partial", "cancelled"].includes(item.status) && !item.resubmitRisk && <button data-task-retry disabled={!!busy || batch.executing || !host.controlBatch} onClick={() => void controlBatch(batch.batchId, "retry-item", item.itemId)}>重试未完成步骤</button>}
@@ -840,7 +851,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
             {item.remoteReference && <button disabled={!!busy || batch.executing || !host.controlBatch} onClick={() => void controlBatch(batch.batchId, "retry-item", item.itemId)}>查询并续接原任务</button>}
             <button disabled={!!busy || batch.executing || !host.controlBatch} onClick={() => void controlBatch(batch.batchId, "resubmit-item", item.itemId, item.resubmitRisk!.choice_id)}>重新提交</button>
           </div>}
-          {item.sourceId && <div className="inbox-links">{host.sourceOriginalUrl && <a href={host.sourceOriginalUrl(item.sourceId)} target="_blank" rel="noreferrer">原件</a>}{host.sourceContentUrl && <a href={host.sourceContentUrl(item.sourceId)} target="_blank" rel="noreferrer">正文</a>}</div>}
+          {item.sourceId && <div className="inbox-links">{host.sourceOriginalUrl && <a href={host.sourceOriginalUrl(item.sourceId)} target="_blank" rel="noreferrer">原件</a>}{host.sourceContentUrl && <a href={host.sourceContentUrl(item.sourceId)} target="_blank" rel="noreferrer">正文</a>}{host.blogUrl && item.blog?.artifacts?.html?.status === "completed" && <a href={host.blogUrl(item.sourceId)} target="_blank" rel="noreferrer">博客</a>}</div>}
         </div>)}
       </article></details>)}</section>}
       {taskInbox.length > 0 && <section className="library-inbox" aria-label="Inbox"><div className="library-inbox-heading"><h2>单项上传</h2><button disabled={!!busy} onClick={() => void refresh()}>刷新状态</button></div>{taskInbox.map(item => <article key={item.itemId} className="library-inbox-item" data-task-item-id={item.itemId} tabIndex={-1} data-status={item.status}>

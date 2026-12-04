@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 import uuid
 
+from .reading_diagnostics import ReadingPreparationError
 from .reading_workspace import WorkspaceError, _read_document, _write_document
 from .source_library import SourceLibrary
 
@@ -292,6 +293,8 @@ class BatchApplication:
                     self.processing.process(item_id, request_id=execution_id, risk_choice_id=risk,
                         start_allowed=lambda: not flag.is_set(), submit_blog=lambda source_id, **kwargs:
                         self._submit_blog(batch_id, item_id, submit_blog, source_id, parsed, **kwargs))
+                except ReadingPreparationError as exc:
+                    failure = {'error_id': exc.error_id, 'message': str(exc), 'diagnostics': exc.diagnostics}
                 except Exception as exc:
                     failure = {'error_id': getattr(exc, 'error_id', 'processing_failed'),
                                'message': '处理未完成，请检查服务配置后重试。'}
