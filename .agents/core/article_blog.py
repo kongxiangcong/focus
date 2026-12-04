@@ -90,6 +90,7 @@ HTML_EXTERNAL_RESOURCE = re.compile(
     re.IGNORECASE,
 )
 HTML_IMAGE_SOURCE = re.compile(r"<img\b[^>]*\bsrc\s*=\s*[\"']([^\"']*)", re.IGNORECASE)
+HTML_MATH_SPAN = re.compile(r"<span\b[^>]*\sdata-tex\s*=", re.IGNORECASE)
 HTML_PANEL_BODY = re.compile(r'<section\b[^>]*id="([^"]+)"[^>]*>(.*?)</section>', re.IGNORECASE | re.DOTALL)
 #: Embedded script sources are code, not markup; their strings are not elements.
 HTML_SCRIPT_BLOCK = re.compile(r"(<script\b[^>]*>).*?</script>", re.IGNORECASE | re.DOTALL)
@@ -473,7 +474,7 @@ def check_html(
         if not source.startswith("data:"):
             errors.append(f"index.html image is not embedded: {source[:48]}")
             break
-    if "data-tex" in text and "katex.render" not in text:
+    if HTML_MATH_SPAN.search(markup) and "katex.render" not in text:
         errors.append("index.html contains formulas but embeds no formula renderer")
 
     return errors, warnings
