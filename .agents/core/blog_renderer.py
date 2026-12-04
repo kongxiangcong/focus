@@ -13,7 +13,7 @@ import shutil
 import uuid
 from pathlib import Path
 
-from .article_blog import ARTICLE_BLOG_METHOD_VERSION, ARTIFACT_FILES, IMAGE_SUFFIXES, new_blog_metadata
+from .article_blog import ARTICLE_BLOG_METHOD_VERSION, ARTIFACT_FILES, HTML_MATH_SPAN, IMAGE_SUFFIXES, new_blog_metadata
 from .reading_workspace import WorkspaceError, validate_source_id
 
 
@@ -491,10 +491,10 @@ def _image_source(blog_dir: Path):
     return resolve
 
 
-def _html_document(title: str, body: str) -> str:
+def _html_document(title: str, body: str, *, embed_katex: bool) -> str:
     styles = f"<style>{PAGE_CSS}</style>"
     scripts = ""
-    if "data-tex=" in body:
+    if embed_katex:
         katex_css, katex_script = _katex_runtime()
         styles += f"\n<style>{katex_css}</style>"
         scripts = f"<script>{katex_script}</script>\n<script>{KATEX_INIT_JS}</script>\n"
@@ -519,7 +519,8 @@ def render_html(blog_dir: Path) -> dict:
     heading = re.search(r"^#\s+(.+?)\s*$", blog, flags=re.MULTILINE)
     title = heading.group(1) if heading else "Blog Output"
     body = _markdown_to_html(blog, _image_source(blog_dir))
-    document = _html_document(title, body)
+    embed_katex = bool(HTML_MATH_SPAN.search(body))
+    document = _html_document(title, body, embed_katex=embed_katex)
     target = blog_dir / ARTIFACT_FILES["html"]
     temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     try:
@@ -533,5 +534,5 @@ def render_html(blog_dir: Path) -> dict:
         "characters": len(document),
         "panels": 1,
         "embed_images": True,
-        "embed_katex": "data-tex=" in body,
+        "embed_katex": embed_katex,
     }
