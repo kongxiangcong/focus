@@ -468,7 +468,7 @@ class SourceLibrary:
                         raise WorkspaceError('workspace_state_invalid', 'Cursor is absent from its Plan')
                     completed = ids.index(cursor)
                     reading_status = 'reading' if has_started_reading(selected) else 'ready'
-            notes = sum(len(_read_reading_record(p, p.stem)['notes'])
+            notes = sum(len(_read_reading_record(p, p.stem, use_translation=False)['notes'])
                         for p in (root / 'reading/plans').glob('*/records/*.json'))
             result.append({'sourceId': sid, 'title': source['title'],
                            'displayTitle': source.get('display_title'),

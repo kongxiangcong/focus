@@ -1159,7 +1159,7 @@ class WorkspaceCore:
         chunks = _read_chunk_records(plan_root / "chunks.jsonl")
         if chunk_id not in {chunk["chunk_id"] for chunk in chunks}:
             raise WorkspaceError("reading_chunk_missing", f"Reading Chunk does not exist: {chunk_id}")
-        record = _read_reading_record(plan_root / "records" / f"{chunk_id}.json", chunk_id)
+        record = _read_reading_record(plan_root / "records" / f"{chunk_id}.json", chunk_id, use_translation=False)
         notes = [note for note in record["notes"] if kinds is None or note["kind"] in kinds]
         if limit is not None:
             notes = notes[-limit:]
@@ -1649,7 +1649,7 @@ class WorkspaceCore:
             for plan_root in sorted(plans_root.glob("plan-*")):
                 for chunk in _read_chunk_records(plan_root / "chunks.jsonl"):
                     record = _read_reading_record(
-                        plan_root / "records" / f'{chunk["chunk_id"]}.json', chunk["chunk_id"]
+                        plan_root / "records" / f'{chunk["chunk_id"]}.json', chunk["chunk_id"], use_translation=False
                     )
                     for note in record["notes"]:
                         if "anchor" in note and note["anchor"].get("source_lines") is not None:
