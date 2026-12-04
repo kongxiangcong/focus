@@ -237,6 +237,7 @@ class ReadingCore:
             run = self._read(source_id, reading_version)
             if run is None:
                 return None
+            run.setdefault('reading_version', reading_version)
             reset_id = pending_reset(state, source_id, reading_version)
             if reset_id and run.get("reset_request_id") != reset_id:
                 return None
@@ -252,11 +253,13 @@ class ReadingCore:
             progress = self._plan_status(source_id, run["plan_id"], bundle=run["bundle"]) if run["plan_id"] else {
                 "total": 0, "completed": 0, "pending": []}
             ready = run["status"] == "ready" and self._check_valid(source_id, run)
+            resumable = run['status'] in ('failed', 'cancelled', 'interrupted')
             if run["status"] == "ready" and not ready:
+                resumable = self._plan_revisions_match(source_id, run)
                 run = {**run, "status": "commit_conflict", "error": "已准备的阅读内容发生变化，请重试。"}
             run.pop('repair_ledger', None)
             return {**run, **progress, 'diagnostics': preparation_diagnostics(run),
-                    "ready": ready,
+                    "ready": ready, 'resumable': resumable,
                     "selected_plan_id": selected_id, "selected_ready": selected_ready,
                     "candidate": bool(selected_id and run["plan_id"] != selected_id)}
 
@@ -758,10 +761,11 @@ class ReadingCore:
                 raise WorkspaceError("reading_record_invalid", "Chinese content must not have a translation")
         return {"total": len(chunks), "completed": len(chunks) - len(pending), "pending": pending}
 
-    def _content_revision(self, source_id: str, run: dict) -> str:
+    def _content_revision(self, source_id: str, run: dict, *, exclude_chunk=None) -> str:
         root = self._root(source_id) / "reading" / "plans" / run["plan_id"]
         chunks = _read_chunk_records(root / "chunks.jsonl")
-        records = [self._record_revision(root, c["chunk_id"]) for c in chunks]
+        records = [self._record_revision(root, chunk['chunk_id']) for chunk in chunks
+                   if chunk['chunk_id'] != exclude_chunk]
         content = [run["bundle"], run["plan_id"], run["context_revision"],
                    run["glossary_revision"], chunks, records]
         if (root / 'structure.json').is_file():
@@ -794,23 +798,30 @@ class ReadingCore:
             return True
         # Older certificates only bind the Chunk records. Reuse them when
         # those same records corroborate the wording of the saved mapping.
-        root = self._root(source_id) / 'reading' / 'plans' / run['plan_id']
+        try:
+            document.validate_segments(asset['segments'])
+        except WorkspaceError:
+            return False
+        return self._records_match_document(source_id, run['plan_id'], document, asset)
+
+    def _records_match_document(self, source_id, plan_id, document, asset):
+        root = self._root(source_id) / 'reading' / 'plans' / plan_id
         for chunk in _read_chunk_records(root / 'chunks.jsonl'):
             record = self._record_revision(root, chunk['chunk_id'])
             if record['translation'] is not None and record['translation'] != document.render(
                     asset['segments'], *document.interval(chunk['source_lines'])):
                 return False
-        try:
-            document.validate_segments(asset['segments'])
-        except WorkspaceError:
-            return False
         return True
 
+    def _plan_revisions_match(self, source_id, run):
+        root = self._root(source_id) / 'reading' / 'plans' / run['plan_id']
+        return (run.get('plan_revision') == _digest(_read_chunk_records(root / 'chunks.jsonl'))
+                and run.get('glossary_revision') == _digest(_read_glossary(root / 'glossary.tsv'))
+                and (not run.get('structure_revision') or ((root / 'structure.json').is_file()
+                    and run['structure_revision'] == _digest(_read_document(root / 'structure.json')))))
+
     def _check_valid(self, source_id: str, run: dict) -> bool:
-        root = self._root(source_id) / "reading" / "plans" / run["plan_id"]
-        if run.get("plan_revision") != _digest(_read_chunk_records(root / "chunks.jsonl")):
-            return False
-        if run.get("glossary_revision") != _digest(_read_glossary(root / "glossary.tsv")):
+        if not self._plan_revisions_match(source_id, run):
             return False
         return bool(not any(run.get(key) for key in ('translation_commit', 'document_repairs',
                                                      'recovery_candidates', 'recovery_missing'))
@@ -833,7 +844,9 @@ class ReadingCore:
                 if self._request_input(run["requests"][request_id]) != request_payload:
                     raise WorkspaceError("reading_request_reused", "Request ID has different reading input")
                 return run
-            if run is None or run["status"] not in ("failed", "cancelled", "interrupted"):
+            if run is None or (run['status'] not in ('failed', 'cancelled', 'interrupted')
+                    and not (run['status'] == 'ready' and self._plan_revisions_match(source_id, run)
+                             and not self._check_valid(source_id, run))):
                 raise WorkspaceError("reading_resume_invalid", "No interrupted preparation")
             from .workspace_lifecycle import writer_authorized
             if not writer_authorized(self.workspace, self.writer_id, run["writer_id"]):
@@ -1132,6 +1145,7 @@ class ReadingCore:
             'recovered': recovered,
             'record_baseline': _digest(self._record_revision(root, chunk_id)), 'record_candidate': _digest(candidate),
             'document_baseline': baseline, 'document_candidate': replacement,
+            'other_records': self._content_revision(source_id, run, exclude_chunk=chunk_id),
         }
         self._write(source_id, run)
         self._complete_translation_commit(run)
@@ -1146,6 +1160,8 @@ class ReadingCore:
         document = self._source_translation(source_id, run['bundle'], run['reading_version'])
         asset = document.load()
         full_revision = self._document_revision(document, asset)
+        if intent['document_baseline']:
+            run['mapped_translation'] = True
         candidate = intent['candidate']
         scope = ('source_id', 'bundle', 'reading_version', 'plan_id')
         conflict = (any(intent[key] != run[key] for key in scope) or intent['source_lines'] != chunk['source_lines']
@@ -1174,7 +1190,10 @@ class ReadingCore:
             if segments is not None:
                 document.save(segments, run_id=run['run_id'])
             if intent['review'] is not None and run.get('check'):
-                run['check'] = self._versioned_check(run, replace_chunk_review(run['check'], chunk_id, intent['review']))
+                if intent.get('other_records') == self._content_revision(source_id, run, exclude_chunk=chunk_id):
+                    run['check'] = self._versioned_check(run, replace_chunk_review(run['check'], chunk_id, intent['review']))
+                else:
+                    run['check'] = None
             if intent['recovered']:
                 run['recovery_candidates'].pop(chunk_id)
                 run.get('recovery_opinions', {}).pop(chunk_id, None)
@@ -1185,7 +1204,7 @@ class ReadingCore:
         if intent['dispatch_id']:
             ledger = run['repair_ledger'][repair_scope(run, chunk)]
             entry = next(entry for entry in ledger['entries'] if entry['id'] == intent['dispatch_id'])
-            disposition = 'accepted' if run['check'] else 'commit_conflict'
+            disposition = 'commit_conflict' if conflict else 'accepted'
             finish_repair(run, ledger, entry, disposition)
         run.pop('translation_commit')
         self._write(source_id, run)
@@ -1211,6 +1230,13 @@ class ReadingCore:
             source_id = run['source_id']
             document = self._source_translation(source_id, run['bundle'], run['reading_version'])
             asset = document.load()
+            valid_asset = False
+            if asset:
+                try:
+                    document.validate_segments(asset['segments'])
+                    valid_asset = True
+                except TranslationIssue:
+                    pass
             queued = run.get('document_repairs', {})
             recovering = run.get('translation_recovery_required')
             mapped = bool(asset or document.path.is_file() or queued or run.get('mapped_translation')
@@ -1222,11 +1248,12 @@ class ReadingCore:
                 saved = chunk['translation']
                 start, end = document.interval(chunk['source_lines'])
                 projected = document.render(asset['segments'], start, end) if asset else None
-                if chunk_id not in queued and (saved is None or saved == projected) and chunk_id != recovering:
-                    continue
-                if not mapped and self._structural_issue(run, chunk, saved) is None:
+                unqueued = chunk_id not in queued and chunk_id != recovering
+                if unqueued and (saved is None or (saved == projected and valid_asset)):
                     continue
                 issue = self._structural_issue(run, chunk, saved)
+                if unqueued and not issue and (not mapped or saved == projected):
+                    continue
                 # A projection spanning an older Plan boundary can still be
                 # displayed by that Plan. A recovery baseline must match the
                 # exact canonical extent of the damaged record.
@@ -1399,6 +1426,14 @@ class ReadingCore:
 
     def _publish_check(self, source_id, run):
         bundle = run['bundle']
+        document = self._source_translation(source_id, bundle, run['reading_version'])
+        asset = document.load()
+        if asset:
+            document.validate_segments(asset['segments'])
+            if not self._records_match_document(source_id, run['plan_id'], document, asset):
+                raise WorkspaceError('reading_repair_changed', '全文译文与对应小段发生变化，需重新核查。')
+        elif run['check']['document_revision'] == 'invalid' or run.get('mapped_translation'):
+            raise WorkspaceError('reading_translation_missing', '缺少同一阅读版本的全文译文。')
         root = self._root(source_id)
         provenance = root / 'reading' / 'plans' / run['plan_id'] / 'provenance.json'
         if not provenance.is_file():
@@ -1570,23 +1605,13 @@ class ReadingApplication:
         if (asset is None or asset.get("preparationId") == run["run_id"]
                 or not run.get("rebuild") or not run.get("ready_plans")):
             return False
-        plans = self.core._root(source_id) / "reading" / "plans"
-
-        def matches(plan_id):
-            root = plans / plan_id
-            for chunk in _read_chunk_records(root / "chunks.jsonl"):
-                record = _read_reading_record(root / "records" / f"{chunk['chunk_id']}.json", chunk["chunk_id"])
-                if record["translation"] is not None and record["translation"] != document.render(
-                        asset["segments"], *document.interval(chunk["source_lines"])):
-                    return False
-            return True
-
         # A ready Plan certifies the saved wording. A replan can move Chunk
         # boundaries through those segments while reusing that same wording.
         with _LOCK:
-            return matches(run["plan_id"]) and any(
+            return self.core._records_match_document(source_id, run['plan_id'], document, asset) and any(
                 not certificate.get('has_quality_findings')
-                and self.core._plan_ready(source_id, plan, reading_version=run['reading_version']) and matches(plan)
+                and self.core._plan_ready(source_id, plan, reading_version=run['reading_version'])
+                and self.core._records_match_document(source_id, plan, document, asset)
                 for plan, certificate in run['ready_plans'].items())
 
     def _translate_document_batch(self, run, document, translate, glossary, segments, identity, progress, notify):

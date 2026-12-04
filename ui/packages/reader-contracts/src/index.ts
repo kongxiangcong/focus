@@ -308,6 +308,7 @@ export interface ReadingPreparationDiagnostic {
 export interface ReadingPreparation {
   reading_version?: number;
   diagnostics?: readonly ReadingPreparationDiagnostic[];
+  resumable?: boolean | null;
   document_batch?: {
     index: number;
     total: number;

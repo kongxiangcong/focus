@@ -1360,3 +1360,44 @@ it("shows the translation failure in the upload task and source details with the
   expect(within(batch).getByRole("button", { name: "重试未完成步骤" })).toBeEnabled();
   expect(within(batch).getByRole("link", { name: "博客" })).toHaveAttribute("href", "/library/sources/a-paper/blog/html");
 });
+
+it("gates both reading modes on the selected reading version", async () => {
+  history.replaceState(null, "", "/reading");
+  const current: ReaderChunk = { sourceId: "a-paper", chunkId: "first", planId: "prior-plan", index: 1, total: 3,
+    sectionPath: [], sourceLines: [1, 2], sourceMarkdown: "The prior version's first passage.", images: [],
+    translation: null, relevantGlossary: [], presentationStatus: "source-ready" };
+  const failed: ReadingWindow = { ...failedPreparationWindow(), revision: 1, readingVersion: 2, unifiedPreparation: true,
+    source: { sourceId: "a-paper", title: "A Paper", topicId: null } };
+  const prior: ReadingWindow = { ...failed, revision: 2, readingVersion: 1, status: "reading", current,
+    preparations: { "a-paper": { ...failed.preparations!["a-paper"], reading_version: 1,
+      selected_ready: true, selected_plan_id: "prior-plan", candidate: true } } };
+  let publish!: (result: ReaderHostResult<ReadingWindow>) => void;
+  setup([], failed, {
+    getSourceDocument: async sourceId => readerSuccess({ sourceId, readingVersion: 1, bundleVersion: "v1",
+      title: "A Paper", markdown: "The prior version's original.", lineCount: 1 }),
+    selectDiscussionSource: async () => readerSuccess(failed),
+    subscribe: listener => { publish = listener; return () => {}; },
+  });
+  const conversation = await screen.findByRole("button", { name: "对话" });
+  expect(within(screen.getByRole("region", { name: "对话" })).getByRole("alert")).toHaveTextContent("准备超时");
+  fireEvent.click(screen.getByRole("button", { name: "精读" }));
+  expect(within(screen.getByRole("region", { name: "精读" })).getByRole("alert")).toHaveTextContent("准备超时");
+  await act(async () => publish(readerSuccess(prior)));
+  expect(await screen.findByText("The prior version's first passage.")).toBeVisible();
+  fireEvent.click(conversation);
+  expect(await screen.findByText("The prior version's original.")).toBeVisible();
+});
+
+it("resumes recoverable certification conflicts from the source details", async () => {
+  const failed = failedPreparationWindow();
+  const initial: ReadingWindow = { ...failed, preparations: { "a-paper": { ...failed.preparations!["a-paper"],
+    status: "commit_conflict", timed_out: false, resumable: true, error: "已准备的阅读内容发生变化，请重试。" } } };
+  const { host } = setup([], initial, {
+    resumePreparation: vi.fn(async () => readerSuccess(initial)),
+    replanSource: vi.fn(async () => readerSuccess(initial)),
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "A Paper" }));
+  fireEvent.click(within(screen.getByLabelText("来源详情")).getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(host.resumePreparation).toHaveBeenCalledWith("a-paper", expect.any(String)));
+  expect(host.replanSource).not.toHaveBeenCalled();
+});

@@ -5,7 +5,7 @@ import threading
 import time
 import unittest
 
-from test_stage4_reading import ReadingRuntimeDouble, with_structure
+from test_stage4_reading import QuestionRuntime, ReadingRuntimeDouble, with_structure
 import test_stage5_ingestion as ingestion
 from test_html_ingestion import saved_html
 from core.source_markdown import MARKDOWN_IMAGE_RE
@@ -99,10 +99,10 @@ class UnifiedPreparationTests(unittest.TestCase):
         source, = self.request('GET', '/library/sources')
         return '/library/sources/' + source['sourceId']
 
-    def use_runtime(self, runtime):
+    def use_runtime(self, runtime, **kwargs):
         self.stop_host()
         self.reading = runtime
-        self.start_host(reading_runtime=runtime)
+        self.start_host(reading_runtime=runtime, **kwargs)
         self.addCleanup(runtime.continue_check.set)
         self.addCleanup(runtime.continue_context.set)
 
@@ -268,7 +268,7 @@ class UnifiedPreparationTests(unittest.TestCase):
                 return chunk['source_text'] + '\n\n' + self.proposed
 
         runtime = Review()
-        self.use_runtime(runtime)
+        self.use_runtime(runtime, backend_factory=QuestionRuntime)
         try:
             original = b'%PDF translation recovery original'
             route = self.upload_pdf_with_blog(original)
@@ -288,6 +288,11 @@ class UnifiedPreparationTests(unittest.TestCase):
             self.assertEqual(error['diagnostics'], failed['diagnostics'])
             self.assertFalse(failed['ready'] or failed['selected_ready'])
             self.assertNotEqual('ready', self.request('GET', route + '/document')['translation']['status'])
+            self.request('POST', route + '/discuss', {'selection': {'workbenchId': 'diagnostic-http', 'generation': 1}})
+            message = {'sourceId': item['sourceId'], 'readingVersion': failed['reading_version'], 'content': '解释这个段落'}
+            refused = self.request('POST', '/reader/messages', {**message, 'requestId': 'before-translation-ready'},
+                                   expected_status=400)
+            self.assertIn('当前轮次仍在准备', refused['message'])
             self.assertEqual(original, self.asset(route + '/original'))
             blog = self.asset(route + '/blog/html')
             self.assertIn(b'<html', blog)
@@ -309,6 +314,9 @@ class UnifiedPreparationTests(unittest.TestCase):
             self.assertEqual('ready', self.request('GET', route + '/document')['translation']['status'])
             opened = self.request('POST', route + '/open', {'requestId': 'open-advisory-only-reading'})
             self.assertTrue(opened['preparations'][item['sourceId']]['ready'])
+            self.request('POST', '/reader/messages', {**message, 'requestId': 'after-translation-ready'})
+            self.host.worker.join(8)
+            self.assertIn('解释仅针对引用的段落。', str(self.request('GET', '/reader/window')['conversation']))
             self.assertEqual(original, self.asset(route + '/original'))
             self.assertEqual(blog, self.asset(route + '/blog/html'))
             self.assertEqual(blog_status, self.request('GET', route + '/blog'))

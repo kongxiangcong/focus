@@ -81,6 +81,12 @@ class TranslationCommitTests(unittest.TestCase):
         finally:
             host.close()
 
+        record_path = base / 'plans/plan-001/records/chunk-002.json'
+        sibling_path = record_path.with_name('chunk-001.json')
+        sibling = sibling_path.read_bytes()
+        note = {'kind': 'thought', 'origin': 'user', 'content': '恢复时保留的笔记。'}
+        target = json.loads(record_path.read_text())
+        record_path.write_text(json.dumps({**target, 'notes': [note]}))
         if unknown_full:
             document_path = base / 'translations/1.json'
             document = json.loads(document_path.read_text())
@@ -103,10 +109,51 @@ class TranslationCommitTests(unittest.TestCase):
             if unknown_full:
                 self.assertNotIn('已复核的局部译文。', str(translation))
                 self.assertEqual(['commit_conflict'], [finding['category'] for finding in status['diagnostics']])
+            self.assertEqual(3 if unknown_full else 2, runtime.calls.count('check'))
             self.assertEqual(1, runtime.calls.count('translate'))
+            self.assertEqual(sibling, sibling_path.read_bytes())
+            self.assertEqual([note], json.loads(record_path.read_text())['notes'])
             stored = json.loads((base / 'preparation.json').read_text())
             self.assertNotIn('translation_commit', stored)
         finally:
+            host.close()
+
+    def test_late_candidate_cannot_overwrite_an_independent_record_revision(self):
+        class Runtime(MappedRepair):
+            reviewing = threading.Event()
+            release = threading.Event()
+
+            def check(self, *, chunks, **kwargs):
+                if chunks[0].get('repair_review'):
+                    self.reviewing.set()
+                    if not self.release.wait(5):
+                        raise TimeoutError('Test did not release candidate')
+                return super().check(chunks=chunks, **kwargs)
+
+        fixture = reading_fixture.ReadingFixture()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        workspace = fixture._workspace()[0]
+        runtime = Runtime()
+        source_id = 'fixture-paper'
+        host = HostService(workspace, fixture.root / 'host', reading_runtime=runtime)
+        try:
+            host.prepare_reading(source_id, request_id='prepare-with-independent-record')
+            self.assertTrue(runtime.reviewing.wait(5))
+            path = workspace / 'sources' / source_id / 'reading/plans/plan-001/records/chunk-002.json'
+            record = json.loads(path.read_text())
+            independent = {**record, 'translation': record['translation'] + '\n\n已保存的新版本。',
+                           'translation_meta': {**record['translation_meta'], 'revision': 'independent-test-version'}}
+            path.write_text(json.dumps(independent))
+            runtime.release.set()
+            host.reading_workers[source_id].join(5)
+            self.assertEqual(independent, json.loads(path.read_text()))
+            status = host.snapshot()['preparations'][source_id]
+            self.assertEqual('failed', status['status'])
+            self.assertFalse(status['ready'])
+            self.assertNotIn('已复核的局部译文。', str(host.source_document(source_id)['translation']))
+        finally:
+            runtime.release.set()
             host.close()
 
     def test_record_only_damage_is_replaced_by_the_trusted_projection_before_quality_check(self):
@@ -115,7 +162,10 @@ class TranslationCommitTests(unittest.TestCase):
     def test_record_only_damage_without_a_full_baseline_regenerates_only_that_range(self):
         self.check_record_only_damage(missing_document=True)
 
-    def check_record_only_damage(self, *, missing_document=False):
+    def test_invalid_certified_record_recovers_in_the_same_reading_plan(self):
+        self.check_record_only_damage(certified=True)
+
+    def check_record_only_damage(self, *, missing_document=False, certified=False):
         fixture = reading_fixture.ReadingFixture()
         fixture.setUp()
         self.addCleanup(fixture.tearDown)
@@ -134,11 +184,13 @@ class TranslationCommitTests(unittest.TestCase):
                 return {'passed': True, 'issues': {}, 'coverage': [chunk['chunk_id'] for chunk in chunks]}
 
         runtime = Runtime()
+        runtime.seed = not certified
         host = HostService(workspace, fixture.root / 'host', reading_runtime=runtime)
         try:
             host.prepare_reading(source_id, request_id='seed-record-only-damage')
             host.reading_workers[source_id].join(5)
-            self.assertEqual('failed', host.snapshot()['preparations'][source_id]['status'])
+            old = host.snapshot()['preparations'][source_id]
+            self.assertEqual('ready' if certified else 'failed', old['status'])
         finally:
             host.close()
         path = root / 'plans/plan-001/records/chunk-002.json'
@@ -150,12 +202,16 @@ class TranslationCommitTests(unittest.TestCase):
         if missing_document:
             (root / 'translations/1.json').unlink()
         runtime.seed = False
+        runtime.checked.clear()
         host = HostService(workspace, fixture.root / 'host', reading_runtime=runtime)
         try:
+            if certified:
+                self.assertEqual('commit_conflict', host.snapshot()['preparations'][source_id]['status'])
             host.resume_preparation(source_id, request_id='repair-record-only-damage')
             host.reading_workers[source_id].join(5)
             result = host.source_document(source_id)['translation']
             self.assertEqual('ready', result['status'])
+            self.assertEqual(old['plan_id'], result['planId'])
             current = result['chunks'][1]['text']
             if missing_document:
                 self.assertEqual(trusted, current.split('已复核的局部译文。')[0].rstrip())
