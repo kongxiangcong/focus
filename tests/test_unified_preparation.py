@@ -8,6 +8,31 @@ from test_stage4_reading import ReadingRuntimeDouble, with_structure
 import test_stage5_ingestion as ingestion
 from test_html_ingestion import saved_html
 from core.source_markdown import MARKDOWN_IMAGE_RE
+from core.source_translation import SourceTranslation, TranslationIssue
+
+
+class TranslationMarkupTests(unittest.TestCase):
+    def test_one_missing_formula_and_one_replaced_image_do_not_shift_matching_content(self):
+        original = ('Use $x$ and $y$.\n![Figure](images/right.png)\n\n'
+                    '$$\na=b+c\n$$\n\n`print(x)` and $z$.')
+        rejected = ('使用 $y$。\n![图](images/wrong.png)\n\n'
+                    '$$\na=b+c\n$$\n\n`print(x)` 和 $z$。')
+        with self.assertRaises(TranslationIssue) as error:
+            SourceTranslation.validate_markup(original, rejected)
+        issue = error.exception.issue
+        self.assertEqual(('inline_math', '$x$', None),
+                         (issue['category'], issue['expected'], issue['actual']))
+        self.assertEqual([('missing', 'inline_math', '$x$', None),
+                          ('replaced', 'image', 'images/right.png', 'images/wrong.png')],
+                         [(d['change'], d['category'], d['expected'], d['actual']) for d in issue['differences']])
+
+    def test_math_after_literal_code_and_duplicate_protected_tokens_are_checked(self):
+        original = '```text\n# $$ is literal\n```\n\nThen $$\na + b\n$$. Keep `x` and `x`.'
+        rejected = '```text\n# $$ is literal\n```\n\n然后 $$\na - b\n$$. 保留 `x`。'
+        with self.assertRaises(TranslationIssue) as error:
+            SourceTranslation.validate_markup(original, rejected)
+        self.assertEqual([('block_math', 'replaced'), ('verbatim', 'missing')],
+                         [(d['category'], d['change']) for d in error.exception.issue['differences']])
 
 
 class PausedReading(ReadingRuntimeDouble):
@@ -253,7 +278,7 @@ class HistoricalPreparationTests(unittest.TestCase):
         fixture = host.fixture
         fixture.core(host.workspace).save_prepared_translation(
             source_id='fixture-paper', plan_id='plan-001', chunk_id='chunk-001',
-            translation='# 论文\n\n## 方法\n\n旧的译文保留在这里。')
+            translation='# 论文\n\n## 方法\n\n![架构图](images/image-001.png)\n旧的译文保留在这里。')
         runtime = PausedReading()
         runtime.continue_check.set()
         runtime.continue_context.set()

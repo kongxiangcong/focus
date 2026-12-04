@@ -121,8 +121,10 @@ class TranslationRuntime(ReadingRuntimeDouble):
         return draft
 
     def translate(self, **kwargs):
-        chunk_id = kwargs['chunk']['chunk_id']
-        return '\n\n'.join(f'中文验收段落 {chunk_id}，第 {index} 段。用于检查译文阅读位置。' for index in range(1, 23))
+        chunk = kwargs['chunk']
+        paragraphs = [f"中文验收段落 {chunk['chunk_id']}，第 {index} 段。用于检查译文阅读位置。"
+                      for index in range(1, 23)]
+        return '\n\n'.join([chunk['source_text'], *paragraphs])
 
     def opening(self, **kwargs):
         return {'structure': [{'id': 'overview', 'parentId': None, 'title': '研究方法',

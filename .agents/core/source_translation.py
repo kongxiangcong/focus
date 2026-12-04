@@ -1,11 +1,89 @@
 """The translated Source Document and its canonical Markdown locations."""
 from bisect import bisect_right
-from itertools import zip_longest
 import re
 
 from .reading_workspace import WorkspaceError, _read_document, _write_document
 from .source_blocks import SourceBlocks
-from .source_markdown import MARKDOWN_IMAGE_RE, verbatim_ranges
+from .source_markdown import image_targets, protected_source_ranges, source_headings, source_lines, verbatim_ranges
+
+
+_MATH = re.compile(
+    r'(?P<block>(?<!\\)\$\$[\s\S]+?(?<!\\)\$\$|(?<!\\)\\\[[\s\S]+?\\\])'
+    r'|(?P<inline>(?<![\\$])\$(?!\$)(?:\\[^\n]|[^\n$\\])+?\$(?!\$)|(?<!\\)\\\([\s\S]+?\\\))'
+)
+_MARKUP_LABELS = {'image': '图片链接', 'inline_math': '行内公式',
+                  'block_math': '块级公式', 'verbatim': '原样保留的内容'}
+
+
+def _protected(markdown):
+    spans = []
+    cursor = 0
+    for start, end in sorted(verbatim_ranges(markdown), key=lambda span: (span[0], -span[1])) + [(len(markdown), len(markdown))]:
+        if start < cursor:
+            continue
+        spans.extend((match.start(), match.end(), 'block_math' if match['block'] else 'inline_math', match[0])
+                     for match in _MATH.finditer(markdown, cursor, start))
+        if start < end:
+            token = markdown[start:end]
+            spans.append((start, end, 'block_math' if token.lstrip().startswith(('$$', '\\[')) else 'verbatim', token))
+        cursor = end
+    spans.extend((start, end, 'image', target) for start, end, target in image_targets(markdown))
+    result = []
+    cursor = 0
+    for start, end, category, token in sorted(spans, key=lambda part: (part[0], -part[1])):
+        if start >= cursor:
+            result.append((category, token))
+            cursor = end
+    return result
+
+
+def _markup_differences(expected, actual):
+    if expected == actual:
+        return []
+    rows, columns = len(expected), len(actual)
+    # Prefer the fewest edits, then preserve the most exactly matching tokens.
+    # A replacement pairs tokens of the same kind only.
+    edit = rows + columns + 1
+    scores = [[0] * (columns + 1) for _ in range(rows + 1)]
+    for i in range(rows, -1, -1):
+        for j in range(columns, -1, -1):
+            if i == rows:
+                scores[i][j] = (columns - j) * edit
+            elif j == columns:
+                scores[i][j] = (rows - i) * edit
+            else:
+                score = edit + min(scores[i + 1][j], scores[i][j + 1])
+                if expected[i][0] == actual[j][0]:
+                    cost = -1 if expected[i] == actual[j] else edit
+                    score = min(score, cost + scores[i + 1][j + 1])
+                scores[i][j] = score
+    differences = []
+    indexes = dict.fromkeys(_MARKUP_LABELS, 0)
+    i = j = 0
+    while i < rows or j < columns:
+        left = expected[i] if i < rows else (None, None)
+        right = actual[j] if j < columns else (None, None)
+        paired = i < rows and j < columns and left[0] == right[0]
+        if paired and left == right and scores[i][j] == scores[i + 1][j + 1] - 1:
+            indexes[left[0]] += 1
+            i += 1
+            j += 1
+            continue
+        if paired and scores[i][j] == edit + scores[i + 1][j + 1]:
+            category, change, old, new = left[0], 'replaced', left[1], right[1]
+            i += 1
+            j += 1
+        elif i < rows and scores[i][j] == edit + scores[i + 1][j]:
+            category, change, old, new = left[0], 'missing', left[1], None
+            i += 1
+        else:
+            category, change, old, new = right[0], 'added', None, right[1]
+            j += 1
+        differences.append({'category': category, 'change': change, 'index': indexes[category],
+                            'expected': old, 'actual': new})
+        if old is not None:
+            indexes[category] += 1
+    return differences
 
 
 def _segment(source, blocks, start, end, *, original=False, coarse=False):
@@ -94,9 +172,14 @@ class SourceTranslation:
             cursor = end
         return not self.source.markdown[cursor:].strip()
 
-    def save(self, segments, *, run_id):
+    def validate_segments(self, segments):
         if not self._valid(segments):
             raise WorkspaceError('translation_invalid', '译文及映射须覆盖有序、可验证的整篇原文范围。')
+        for segment in segments:
+            self.validate_segment(segment, segment['text'])
+
+    def save(self, segments, *, run_id):
+        self.validate_segments(segments)
         value = {'sourceId': self.source_id, 'preparationId': run_id, **self.result('ready', segments)}
         _write_document(self.path, value)
         return value
@@ -166,26 +249,33 @@ class SourceTranslation:
                                        expected=segment["id"], actual=candidate.get("id") if isinstance(candidate, dict) else None)
             if not isinstance(candidate.get("text"), str) or not candidate["text"].strip():
                 raise TranslationIssue("empty_text", "译文不能为空。", segment)
-            original = self.source.markdown[slice(*segment["sourceOffsets"])]
-            text = candidate["text"].strip()
-            heading = re.match(r'^#{1,6}[ \t]+', original)
-            if heading and not re.match(re.escape(heading.group().rstrip()) + r'[ \t]+', text):
-                raise TranslationIssue('heading_level', '译段必须保留原文标题层级。', segment, expected=heading.group().strip())
-            self.validate_markup(original, text, segment)
+            self.validate_segment(segment, candidate['text'].strip())
         for segment, candidate in zip(segments, candidates):
             segment['text'] = candidate['text'].strip()
 
     @staticmethod
     def validate_markup(original, text, segment=None):
-        def protected(markdown):
-            return (MARKDOWN_IMAGE_RE.findall(markdown),
-                    re.findall(r'(?<!\\)(?:\$[^$\n]+\$|\\\([^\n]+?\\\))', markdown),
-                    [markdown[start:end] for start, end in verbatim_ranges(markdown)])
+        differences = _markup_differences(_protected(original), _protected(text))
+        if differences:
+            first = differences[0]
+            category = first['category']
+            message = (f"{len(differences)} 项受保护内容不匹配。首项为{_MARKUP_LABELS[category]}，"
+                       f"期望 {(first['expected'] or '无')[:100]}，实际 {(first['actual'] or '无')[:100]}。")
+            raise TranslationIssue(category, message, segment, index=first['index'],
+                                   expected=first['expected'], actual=first['actual'], differences=differences)
 
-        categories = (("image", "图片链接"), ("inline_math", "行内公式"), ("verbatim", "原样保留的内容"))
-        for (category, label), expected, actual in zip(categories, protected(original), protected(text)):
-            for index, (left, right) in enumerate(zip_longest(expected, actual)):
-                if left != right:
-                    raise TranslationIssue(category, f"第 {index + 1} 项{label}不匹配，"
-                                           f"期望 {(left or '无')[:100]}，实际 {(right or '无')[:100]}。",
-                                           segment, index=index, expected=left, actual=right)
+    def validate_segment(self, segment, text):
+        original = self.source.markdown[slice(*segment['sourceOffsets'])]
+        if original == text:
+            return
+        self.validate_markup(original, text, segment)
+        original_lines = source_lines(original)
+        text_lines = source_lines(text)
+        expected = [h.level for h in source_headings(original_lines, protected_source_ranges(original_lines, strict=False)).values()]
+        actual = [h.level for h in source_headings(text_lines, protected_source_ranges(text_lines, strict=False)).values()]
+        if actual != expected:
+            index = next((i for i, (left, right) in enumerate(zip(expected, actual)) if left != right),
+                         min(len(expected), len(actual)))
+            raise TranslationIssue('heading_level', '译段必须保留原文标题层级。', segment,
+                                   expected='#' * expected[index] if index < len(expected) else None,
+                                   actual='#' * actual[index] if index < len(actual) else None)

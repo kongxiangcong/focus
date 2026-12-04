@@ -60,7 +60,7 @@ class DelayedPreparation(stage4.PlanningRuntime):
             self.entered.set()
             if not self.release.wait(8):
                 raise TimeoutError('Original preparation was never released')
-            return '旧准备的译文'
+            return kwargs['chunk']['source_text'] + '\n\n旧准备的译文'
         return super().translate(**kwargs)
 
 
@@ -273,7 +273,7 @@ class ResetReadingTests(unittest.TestCase):
         self.assertEqual(original, self.host.source_document(source)['translation'])
         self.assertTrue(self.host.list_reading_versions(source)[1]['ready'])
         second = self.host.switch_reading_version(source, 2)
-        self.assertEqual('旧准备的译文', second['current']['translation'])
+        self.assertIn('旧准备的译文', second['current']['translation'])
         self.assertEqual(1, runtime.calls.count('plan'))
 
     def test_ready_prior_round_can_be_selected_when_rereading_failed(self):
@@ -646,6 +646,6 @@ class ResetReadingTests(unittest.TestCase):
         self.host.reading_workers['fixture-paper'].join(3)
         ready = self.host.snapshot()
         self.assertNotIn(ready['current']['planId'], {'plan-001', old_plan})
-        self.assertEqual('已准备的译文', ready['current']['translation'])
+        self.assertIn('已准备的译文', ready['current']['translation'])
         with self.assertRaises(WorkspaceError):
             self.host.review_chunk('fixture-paper', old_plan, 'chunk-001')

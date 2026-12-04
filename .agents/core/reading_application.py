@@ -24,6 +24,8 @@ from .reading_workspace import (
 from .source_library import SourceLibrary
 from .source_blocks import source_lines
 from .source_translation import SourceTranslation, TranslationIssue
+from .translation_quality import normalize_quality_report, replace_chunk_review
+from .translation_repair import active_repair, finish_repair, reserve_repair
 from .reading_progress import enqueue
 from .reading_structure import validate_structure
 from .reading_versions import pending_reset, selected_version, version_bundle, version_cursor, version_metadata, version_reading_directory
@@ -213,6 +215,7 @@ class ReadingCore:
                 "glossary_revision": None, "plan_revision": None, "check": None, "repair_rounds": 0,
                 "transport_retries": 0, "error": None, "timed_out": False, "rebuild": rebuild,
                 "ready_plans": dict(old.get("ready_plans", {})) if old else {},
+                "repair_ledger": old.get("repair_ledger", {}) if old and old['bundle'] == bundle else {},
                 "requests": {**requests, request_id: {"input": request_payload,
                     "result": {"operation": request_payload["operation"], "run_id": None,
                                "status": "started", "source_id": source_id}}},
@@ -248,6 +251,7 @@ class ReadingCore:
             ready = run["status"] == "ready" and self._check_valid(source_id, run)
             if run["status"] == "ready" and not ready:
                 run = {**run, "status": "commit_conflict", "error": "已准备的阅读内容发生变化，请重试。"}
+            run.pop('repair_ledger', None)
             return {**run, **progress,
                     "ready": ready,
                     "selected_plan_id": selected_id, "selected_ready": selected_ready,
@@ -371,17 +375,23 @@ class ReadingCore:
         translation = self._source_translation(source_id, run["bundle"],
             run.get("reading_version", self._reading_version(source_id)))
         asset = translation.load()
-        if not asset or asset.get("preparationId") != run["run_id"]:
+        if not asset:
             return
         segments = asset["segments"]
-        for lines, text in run["document_repairs"].values():
-            start, end = translation.interval(lines)
-            translation.validate_markup(translation.source.markdown[start:end], text)
-            before = [segment for segment in segments if segment["sourceOffsets"][1] <= start]
-            after = [segment for segment in segments if segment["sourceOffsets"][0] >= end]
-            segments = before + translation.segments(start, end, translated=text) + after
+        for chunk_id, (lines, text) in run["document_repairs"].items():
+            segments = self._merge_document_repair(translation, segments, chunk_id, lines, text)
         translation.save(segments, run_id=run["run_id"])
         run.pop("document_repairs", None)
+
+    @staticmethod
+    def _merge_document_repair(document, segments, chunk_id, lines, text):
+        start, end = document.interval(lines)
+        document.validate_segment({'id': chunk_id, 'sourceLines': lines, 'sourceOffsets': [start, end]}, text)
+        before = [segment for segment in segments if segment['sourceOffsets'][1] <= start]
+        after = [segment for segment in segments if segment['sourceOffsets'][0] >= end]
+        merged = before + document.segments(start, end, translated=text) + after
+        document.validate_segments(merged)
+        return merged
 
     def open_ready(self, source_id: str, *, request_id: str) -> dict:
         """Activate the first ready Plan, or reopen the already selected Plan."""
@@ -775,6 +785,9 @@ class ReadingCore:
         if run.get("glossary_revision") != _digest(_read_glossary(root / "glossary.tsv")):
             return False
         return bool(run["check"] and run["check"].get("passed") is True
+                    and not run['check'].get('blocking')
+                    and run['check'].get('bundle', run['bundle']) == run['bundle']
+                    and run['check'].get('reading_version', run.get('reading_version')) == run.get('reading_version')
                     and not self._plan_status(source_id, run["plan_id"], bundle=run["bundle"])["pending"]
                     and run["check"].get("content_revision") == self._content_revision(source_id, run))
 
@@ -842,7 +855,8 @@ class ReadingCore:
             self._write(source_id, run)
             return run
 
-    def fail(self, source_id: str, run_id: str, attempt: str, bundle: str, message: str, *, timed_out: bool = False) -> None:
+    def fail(self, source_id: str, run_id: str, attempt: str, bundle: str, message: str, *,
+             timed_out: bool = False, translation_issue=None) -> None:
         with _LOCK:
             try:
                 run = self._guard(source_id, run_id, attempt, bundle)
@@ -856,6 +870,8 @@ class ReadingCore:
                 self._write(source_id, run)
                 return
             run.update(status="failed", error=message[:500], timed_out=timed_out)
+            if translation_issue is not None:
+                run['translation_issue'] = translation_issue
             self._write(source_id, run)
 
     def commit_context(self, source_id: str, run_id: str, attempt: str, bundle: str,
@@ -949,22 +965,103 @@ class ReadingCore:
                 raise
             return run
 
+    def _validated_chunk_translation(self, run, chunk, translation, *, projection=False):
+        if not isinstance(translation, str) or not translation.strip():
+            raise TranslationIssue('empty_text', '译文不能为空。',
+                                   {'id': chunk['chunk_id'], 'sourceLines': chunk['source_lines']})
+        document = self._source_translation(run['source_id'], run['bundle'], run['reading_version'])
+        start, end = document.interval(chunk['source_lines'])
+        if projection:
+            asset = document.load()
+            if asset and document.render(asset['segments'], start, end) == translation.strip():
+                # An existing Segment can extend across a changed Plan boundary.
+                for segment in asset['segments']:
+                    if segment['sourceOffsets'][0] < end and segment['sourceOffsets'][1] > start:
+                        document.validate_segment(segment, segment['text'])
+                return
+        document.validate_segment({'id': chunk['chunk_id'], 'sourceLines': chunk['source_lines'],
+                                   'sourceOffsets': [start, end]}, translation.strip())
+
+    def _repair_chunk(self, run, chunk_id):
+        return self.core.preparation_chunk(source_id=run['source_id'], plan_id=run['plan_id'],
+                                           chunk_id=chunk_id, bundle_version=run['bundle'])
+
+    def _repair_baseline(self, run, chunk_id):
+        root = self._root(run['source_id']) / 'reading' / 'plans' / run['plan_id']
+        return _digest(self._record_revision(root, chunk_id))
+
+    def reserve_repair(self, identity, chunk_id):
+        with _LOCK:
+            run = self._guard(*identity)
+            if (chunk_id not in run['check']['blocking']
+                    or run['check']['content_revision'] != self._content_revision(run['source_id'], run)):
+                raise WorkspaceError('reading_repair_invalid', '修订需要与有效译文匹配的阻断意见。')
+            chunk = self._repair_chunk(run, chunk_id)
+            dispatch = reserve_repair(run, chunk, self._repair_baseline(run, chunk_id))
+            if dispatch:
+                run['repair_rounds'] = max(run.get('repair_rounds', 0), dispatch['progress']['attempts'])
+            self._write(run['source_id'], run)
+            return dispatch
+
+    def validate_repair(self, identity, chunk_id, candidate, dispatch):
+        with _LOCK:
+            run = self._guard(*identity)
+            chunk = self._repair_chunk(run, chunk_id)
+            active_repair(run, chunk, self._repair_baseline(run, chunk_id), dispatch)
+            self._validated_chunk_translation(run, chunk, candidate)
+            return {**chunk, 'translation': candidate.strip()}
+
+    def reject_repair(self, identity, chunk_id, candidate, dispatch, *, issue=None, review=None, error=None):
+        with _LOCK:
+            run = self._guard(*identity)
+            chunk = self._repair_chunk(run, chunk_id)
+            ledger, entry = active_repair(run, chunk, self._repair_baseline(run, chunk_id), dispatch)
+            rejection = {'text': candidate if isinstance(candidate, str) else None}
+            if issue is not None:
+                disposition = 'structure_rejected'
+                rejection.update(validation_issue=issue.issue, differences=issue.issue.get('differences', []),
+                                 message=str(issue))
+            elif review is not None:
+                disposition = 'semantic_rejected'
+                next_issue = review['blocking'][chunk_id][0]
+                rejection.update(review=review, next_issue=next_issue, message=next_issue['message'])
+            elif getattr(error, 'error_id', None) == 'reading_check_invalid':
+                disposition = 'review_invalid'
+                rejection.update(review_error=str(error), message=str(error))
+            else:
+                finish_repair(run, ledger, entry, 'dispatch_failed')
+                run['translation_repair']['message'] = str(error)
+                self._write(run['source_id'], run)
+                return
+            finish_repair(run, ledger, entry, disposition, rejection=rejection)
+            self._write(run['source_id'], run)
+
     def commit_translation(self, source_id: str, run_id: str, attempt: str, bundle: str,
-                           chunk_id: str, translation: str, *, repair: bool = False) -> dict:
+                           chunk_id: str, translation: str, *, repair: bool = False, dispatch=None,
+                           review=None, projection=False) -> dict:
         with _LOCK:
             run = self._guard_candidate(source_id, run_id, attempt, bundle, "translation",
                                         {"chunk_id": chunk_id, "translation": translation, "repair": repair})
             if not run["plan_id"] or not run["context_revision"]:
                 raise WorkspaceError("reading_preparation_order", "Plan and context are required")
-            chunk = self.core.preparation_chunk(source_id=source_id, plan_id=run["plan_id"], chunk_id=chunk_id, bundle_version=bundle)
+            chunk = self._repair_chunk(run, chunk_id)
             if chunk["status"] == "source_ready":
                 raise WorkspaceError("translation_not_applicable", "Chinese content does not need translation")
-            if not isinstance(translation, str) or not translation.strip():
-                raise WorkspaceError("translation_invalid", "Translation is empty")
             if chunk["translation"] and not repair:
                 return run
-            if repair and (run["check"] is None or chunk_id not in run["check"].get("issues", {})):
-                raise WorkspaceError("reading_repair_invalid", "Only an affected candidate may be repaired")
+            self._validated_chunk_translation(run, chunk, translation, projection=projection and not repair)
+            if repair:
+                ledger, entry = active_repair(run, chunk, self._repair_baseline(run, chunk_id), dispatch)
+                if (not run['check'] or chunk_id not in run['check']['blocking']
+                        or run['check']['content_revision'] != self._content_revision(source_id, run)):
+                    raise WorkspaceError('reading_repair_invalid', '修订意见不适用于当前有效译文。')
+                review = normalize_quality_report(review, [{**chunk, 'translation': translation.strip()}])
+                if review['blocking']:
+                    raise WorkspaceError('reading_repair_invalid', '修订尚有阻断阅读的质检意见。')
+                document = self._source_translation(source_id, bundle, run['reading_version'])
+                asset = document.load()
+                if asset:
+                    self._merge_document_repair(document, asset['segments'], chunk_id, chunk['source_lines'], translation.strip())
             record_path = self._root(source_id) / "reading" / "plans" / run["plan_id"] / "records" / f"{chunk_id}.json"
             record = _read_reading_record(record_path, chunk_id)
             record["translation"] = translation.strip()
@@ -980,57 +1077,80 @@ class ReadingCore:
             _write_document(record_path, record)
             if repair:
                 run.setdefault("document_repairs", {})[chunk_id] = (chunk["source_lines"], record["translation"])
-            run.update(step="translate", check=None if not repair else run["check"])
+                self._apply_document_repairs(source_id, run)
+                run['check'] = self._versioned_check(run, replace_chunk_review(run['check'], chunk_id, review))
+                finish_repair(run, ledger, entry, 'accepted')
+            else:
+                run.update(step='translate', check=None)
             self._write(source_id, run)
             return run
 
-    def commit_check(self, source_id: str, run_id: str, attempt: str, bundle: str, report: dict) -> dict:
+    def begin_check(self, identity):
+        with _LOCK:
+            run = self._guard(*identity)
+            run.pop('translation_issue', None)
+            run['step'] = 'check'
+            self._write(run['source_id'], run)
+            return run, self._prepared_chunks(run), self._content_revision(run['source_id'], run)
+
+    def _prepared_chunks(self, run):
+        path = self._root(run['source_id']) / 'reading' / 'plans' / run['plan_id'] / 'chunks.jsonl'
+        return [self._repair_chunk(run, chunk['chunk_id']) for chunk in _read_chunk_records(path)]
+
+    def commit_check(self, source_id: str, run_id: str, attempt: str, bundle: str, report: dict,
+                     *, basis: str) -> dict:
         with _LOCK:
             run = self._guard_candidate(source_id, run_id, attempt, bundle, "check", report)
             if self._plan_status(source_id, run["plan_id"], bundle=run["bundle"])["pending"]:
                 raise WorkspaceError("reading_translation_missing", "Required translations are missing")
-            if not isinstance(report, dict) or type(report.get("passed")) is not bool \
-                    or not isinstance(report.get("issues"), dict):
-                raise WorkspaceError("reading_check_invalid", "Consistency report is invalid")
-            ids = {c["chunk_id"] for c in _read_chunk_records(
-                self._root(source_id) / "reading" / "plans" / run["plan_id"] / "chunks.jsonl")}
-            coverage = report.get("coverage")
-            if not isinstance(coverage, list) or set(coverage) != ids or len(coverage) != len(ids):
-                raise WorkspaceError("reading_check_invalid", "Consistency check did not cover every Chunk")
-            if any(k not in ids or not isinstance(v, str) or not v for k, v in report["issues"].items()):
-                raise WorkspaceError("reading_check_invalid", "Consistency issue locations are invalid")
-            if report["passed"] and report["issues"]:
-                raise WorkspaceError("reading_check_invalid", "Passing report contains issues")
-            run["check"] = {**report, "content_revision": self._content_revision(source_id, run)}
-            run["status"] = "ready" if report["passed"] else "running"
-            run["step"] = "ready" if report["passed"] else "repair"
-            if report["passed"]:
-                self._apply_document_repairs(source_id, run)
-                provenance = self._root(source_id) / "reading" / "plans" / run["plan_id"] / "provenance.json"
-                if not provenance.is_file():
-                    _write_document(provenance, {"source_id": source_id, "bundle": bundle,
-                        "method": run["method"], "context_revision": run["context_revision"],
-                        "runtime": run["runtime"]})
-                archive = self._root(source_id) / "reading" / "bundles" / bundle
-                if not archive.is_dir():
-                    shutil.copytree(self._root(source_id) / "parser-bundle", archive)
-                run.setdefault("ready_plans", {})[run["plan_id"]] = {
-                    "bundle": run["bundle"], "plan_id": run["plan_id"],
-                    "plan_revision": run["plan_revision"],
-                    "glossary_revision": run["glossary_revision"],
-                    "context_revision": run["context_revision"],
-                    "content_revision": run["check"]["content_revision"]}
+            if basis != self._content_revision(source_id, run):
+                raise WorkspaceError('reading_repair_changed', '质检期间有效译文发生变化。')
+            prepared = self._prepared_chunks(run)
+            run['check'] = self._versioned_check(run, normalize_quality_report(report, prepared))
+            run['step'] = 'repair'
+            if run['check']['passed']:
+                self._publish_check(source_id, run)
             self._write(source_id, run)
             return run
 
-    def mark_repair_round(self, source_id: str, run_id: str, attempt: str, bundle: str) -> int:
+    def _versioned_check(self, run, report):
+        return {**report, 'bundle': run['bundle'], 'reading_version': run['reading_version'],
+                'content_revision': self._content_revision(run['source_id'], run)}
+
+    def _publish_check(self, source_id, run):
+        self._apply_document_repairs(source_id, run)
+        bundle = run['bundle']
+        root = self._root(source_id)
+        provenance = root / 'reading' / 'plans' / run['plan_id'] / 'provenance.json'
+        if not provenance.is_file():
+            _write_document(provenance, {'source_id': source_id, 'bundle': bundle, 'method': run['method'],
+                                         'context_revision': run['context_revision'], 'runtime': run['runtime']})
+        archive = root / 'reading' / 'bundles' / bundle
+        if not archive.is_dir():
+            shutil.copytree(root / 'parser-bundle', archive)
+        run.setdefault('ready_plans', {})[run['plan_id']] = {
+            'bundle': bundle, 'plan_id': run['plan_id'], 'plan_revision': run['plan_revision'],
+            'glossary_revision': run['glossary_revision'], 'context_revision': run['context_revision'],
+            'content_revision': run['check']['content_revision'],
+            'has_quality_findings': bool(run['check']['advisory'] or run['check']['source_issues'])}
+        run.update(status='ready', step='ready')
+
+    def complete_repairs(self, identity):
         with _LOCK:
-            run = self._guard(source_id, run_id, attempt, bundle)
-            run["repair_rounds"] += 1
-            if run["repair_rounds"] > 2:
-                run.update(status="failed", error="Consistency check still fails after two repair rounds")
+            run = self._guard(*identity)
+            source_id = run['source_id']
+            if run['check']['content_revision'] != self._content_revision(source_id, run):
+                raise WorkspaceError('reading_repair_changed', '质检之后有效译文发生变化。')
+            if run['check']['blocking']:
+                messages = []
+                for chunk_id, issues in run['check']['blocking'].items():
+                    first, last = issues[0]['source_lines']
+                    messages.append(f"{chunk_id}（{first}–{last} 行）{issues[0]['message']}")
+                run.update(status='failed', error=('译文仍有阻断阅读的问题。' + '；'.join(messages))[:500])
+            else:
+                self._publish_check(source_id, run)
             self._write(source_id, run)
-            return run["repair_rounds"]
+            return run
 
     def mark_transport_retry(self, source_id: str, run_id: str, attempt: str, bundle: str) -> int:
         with _LOCK:
@@ -1185,8 +1305,9 @@ class ReadingApplication:
         # boundaries through those segments while reusing that same wording.
         with _LOCK:
             return matches(run["plan_id"]) and any(
-                self.core._plan_ready(source_id, plan, reading_version=run["reading_version"]) and matches(plan)
-                for plan in run["ready_plans"])
+                not certificate.get('has_quality_findings')
+                and self.core._plan_ready(source_id, plan, reading_version=run['reading_version']) and matches(plan)
+                for plan, certificate in run['ready_plans'].items())
 
     def _translate_document_batch(self, run, document, translate, glossary, segments, identity, progress, notify):
         batch = [{"id": segment["id"], "block_ids": segment["blockIds"],
@@ -1218,6 +1339,64 @@ class ReadingApplication:
                     self.core.document_batch_progress(identity, {**state, "action": "failed",
                                                       "issue": exc.issue, "message": str(exc)})
                     raise
+
+    def _repair_translations(self, run, prepared, glossary, notify):
+        identity = (run['source_id'], run['run_id'], run['attempt'], run['bundle'])
+        for index, chunk in enumerate(prepared):
+            chunk_id = chunk['chunk_id']
+            if chunk_id not in run['check']['blocking']:
+                continue
+            neighbors = [other for other in prepared[max(0, index - 1):index + 2] if other['chunk_id'] != chunk_id]
+            while dispatch := self.core.reserve_repair(identity, chunk_id):
+                notify()
+                feedback = dispatch['feedback']
+                candidate = None
+                try:
+                    # A dispatch itself is counted before the model turn. A transport
+                    # retry must take another reservation, even across a restart.
+                    candidate = self.runtime.translate(source_id=run['source_id'],
+                        chunk={**chunk, 'translation_repair': feedback},
+                        context=run['context'], glossary=glossary, neighbors=neighbors,
+                        issue=feedback['issue']['message'])
+                    proposed = self.core.validate_repair(identity, chunk_id, candidate, dispatch)
+                except TranslationIssue as issue:
+                    self.core.reject_repair(identity, chunk_id, candidate, dispatch, issue=issue)
+                    notify()
+                    continue
+                except ReadingExternalError as error:
+                    self.core.reject_repair(identity, chunk_id, candidate, dispatch, error=error)
+                    notify()
+                    if not error.transient or self.core.mark_transport_retry(*identity) > 2:
+                        raise
+                    continue
+                try:
+                    report = self._call(run, self.runtime.check, source_id=run['source_id'],
+                        chunks=[{**proposed, 'repair_review': {'original_issues': feedback['original_issues'],
+                                                             'baseline_translation': chunk['translation']}}],
+                        context=run['context'], glossary=glossary)
+                    review = normalize_quality_report(report, [proposed])
+                except WorkspaceError as error:
+                    if error.error_id != 'reading_check_invalid':
+                        raise
+                    self.core.reject_repair(identity, chunk_id, candidate, dispatch, error=error)
+                    notify()
+                    continue
+                except ReadingExternalError as error:
+                    self.core.reject_repair(identity, chunk_id, candidate, dispatch, error=error)
+                    notify()
+                    raise
+                if review['blocking']:
+                    self.core.reject_repair(identity, chunk_id, candidate, dispatch, review=review)
+                    notify()
+                    continue
+                self.core.commit_translation(*identity, chunk_id, candidate, repair=True, dispatch=dispatch, review=review)
+                prepared[index] = proposed
+                notify()
+                break
+            else:
+                notify()
+        self.core.complete_repairs(identity)
+        notify()
 
     def process(self, source_id: str, *, run_id: str, attempt: str, on_progress=None, reading_version=None) -> dict:
         """Run without a long write lock; every result is fenced at Core commit."""
@@ -1285,51 +1464,31 @@ class ReadingApplication:
                 if translation is None:
                     translation = self._call(run, self.runtime.translate, source_id=source_id, chunk=chunk,
                                              context=run["context"], glossary=glossary, neighbors=neighbors, issue=None)
-                run = self.core.commit_translation(source_id, run_id, attempt, bundle, chunk_id, translation)
+                run = self.core.commit_translation(source_id, run_id, attempt, bundle, chunk_id, translation,
+                                                   projection=document is not None)
                 notify()
             if self.core._check_valid(source_id, run):
                 return self.core.status(source_id, reading_version=reading_version)
+            identity = (source_id, run_id, attempt, bundle)
+            run, prepared, basis = self.core.begin_check(identity)
+            notify()
             if self._reuses_checked_translation(source_id, run, document, asset):
                 self.core.commit_check(source_id, run_id, attempt, bundle,
-                                       {"passed": True, "issues": {}, "coverage": [chunk["chunk_id"] for chunk in chunks]})
+                                       {"passed": True, "issues": {}, "coverage": [chunk["chunk_id"] for chunk in chunks]},
+                                       basis=basis)
                 notify()
                 return self.core.status(source_id, reading_version=reading_version)
-            while True:
-                with _LOCK:
-                    run = self.core._guard(source_id, run_id, attempt, bundle)
-                    run["step"] = "check"
-                    self.core._write(source_id, run)
-                notify()
-                prepared = [self.core.core.preparation_chunk(source_id=source_id, plan_id=run["plan_id"],
-                            chunk_id=c["chunk_id"], bundle_version=bundle) for c in chunks]
-                report = self._call(run, self.runtime.check, source_id=source_id, chunks=prepared,
-                                    context=run["context"], glossary=glossary)
-                run = self.core.commit_check(source_id, run_id, attempt, bundle, report)
-                notify()
-                if run["status"] == "ready":
-                    return self.core.status(source_id, reading_version=reading_version)
-                if run["repair_rounds"] >= 2:
-                    self.core.fail(source_id, run_id, attempt, bundle,
-                                   "Consistency check still fails after two repair rounds")
-                    return self.core.status(source_id, reading_version=reading_version)
-                self.core.mark_repair_round(source_id, run_id, attempt, bundle)
-                for chunk_id, issue in report["issues"].items():
-                    chunk = self.core.core.preparation_chunk(source_id=source_id, plan_id=run["plan_id"],
-                                                             chunk_id=chunk_id, bundle_version=bundle)
-                    if chunk["status"] == "source_ready":
-                        raise WorkspaceError("reading_check_invalid", "Chinese source cannot be repaired by translation")
-                    index = next(i for i, c in enumerate(chunks) if c["chunk_id"] == chunk_id)
-                    neighbors = [prepared[i] for i in range(max(0, index - 1), min(len(prepared), index + 2))
-                                 if i != index]
-                    translation = self._call(run, self.runtime.translate, source_id=source_id, chunk=chunk,
-                                             context=run["context"], glossary=glossary,
-                                             neighbors=neighbors, issue=issue)
-                    run = self.core.commit_translation(source_id, run_id, attempt, bundle,
-                                                       chunk_id, translation, repair=True)
-                    notify()
+            report = self._call(run, self.runtime.check, source_id=source_id, chunks=prepared,
+                                context=run['context'], glossary=glossary)
+            run = self.core.commit_check(*identity, report, basis=basis)
+            notify()
+            if run['status'] != 'ready':
+                self._repair_translations(run, prepared, glossary, notify)
+            return self.core.status(source_id, reading_version=reading_version)
         except Exception as exc:
             self.core.fail(source_id, run_id, attempt, bundle, str(exc),
-                           timed_out=isinstance(exc, TimeoutError) or isinstance(exc.__cause__, TimeoutError))
+                           timed_out=isinstance(exc, TimeoutError) or isinstance(exc.__cause__, TimeoutError),
+                           translation_issue=exc.issue if isinstance(exc, TranslationIssue) else None)
             raise
 
 

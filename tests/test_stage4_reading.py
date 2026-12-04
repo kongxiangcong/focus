@@ -40,7 +40,7 @@ class ReadingRuntimeDouble:
 
     def translate(self, **kwargs):
         self.calls.append("translate")
-        return "已准备的译文"
+        return kwargs['chunk']['source_text'] + '\n\n已准备的译文'
 
     def check(self, **kwargs):
         self.calls.append("check")
@@ -310,7 +310,65 @@ class Stage4PreparationTests(unittest.TestCase):
         self.assertEqual(4, self.runtime.calls.count("translate"))
         self.assertEqual(2, self.runtime.calls.count("check"))
 
-    def test_two_failed_repair_rounds_do_not_claim_ready(self):
+    def test_bad_repair_feedback_reaches_the_model_before_the_valid_candidate_is_rechecked(self):
+        from core.source_provenance import bundle_fingerprint
+        from host.backends.base import Backend
+        from host.reading_runtime import AgentReadingRuntime
+
+        source = self.workspace / 'sources/fixture-paper'
+        markdown = source / 'parser-bundle/content.md'
+        markdown.write_text(markdown.read_text(encoding='utf-8').replace(
+            'The alias address keeps source order.', 'The alias address $x$ keeps source order $y$.'), encoding='utf-8')
+        provenance = source / 'reading/plans/plan-001/provenance.json'
+        metadata = json.loads(provenance.read_text(encoding='utf-8'))
+        provenance.write_text(json.dumps({**metadata, 'bundle': bundle_fingerprint(markdown.parent)}), encoding='utf-8')
+
+        dispatches = []
+
+        class WireBackend(Backend):
+            def open_session(self, resume_key, *, instructions):
+                pass
+
+            def start_turn(self, *, prompt):
+                payload = json.loads(prompt)['input']
+                dispatches.append(payload)
+                candidate = payload['chunk']['source_text'].replace('keeps source order', '保持原顺序')
+                if len(dispatches) == 1:
+                    candidate = candidate.replace('$x$ ', '').replace('image-001.png', 'wrong.png')
+                self.emit('message/completed', {'itemId': 'reply', 'text': json.dumps(candidate)})
+                self.emit('turn/completed', {'status': 'completed'})
+
+        class Runtime(ReadingRuntimeDouble):
+            def translate_document(self, *, segments, **kwargs):
+                return [{'id': segment['id'], 'text': segment['source_text']} for segment in segments]
+
+            def check(self, *, chunks, **kwargs):
+                self.calls.append([chunk['chunk_id'] for chunk in chunks])
+                blocking = {} if len(chunks) == 1 else {'chunk-001': [{
+                    'category': 'omission', 'source_lines': [4, 4], 'source_quote': 'keeps source order',
+                    'translation_quote': 'keeps source order', 'message': '未译出保持原顺序的结论。'}]}
+                return {'blocking': blocking, 'advisory': {}, 'source_issues': {}, 'coverage': self.calls[-1]}
+
+        runtime = Runtime()
+        runtime.translate = AgentReadingRuntime(lambda *, workspace, purpose, tools: WireBackend(workspace, tools=tools),
+                                               lambda: {}).translate
+        self.host.reading_app.runtime = runtime
+        self.host.prepare_reading('fixture-paper', request_id=uuid.uuid4().hex)
+        self.host.reading_workers['fixture-paper'].join(3)
+        ready = self.host.snapshot()['preparations']['fixture-paper']
+        self.assertTrue(ready['ready'], ready)
+        self.assertEqual(['context', ['chunk-001', 'chunk-002', 'chunk-003'], ['chunk-001']], runtime.calls)
+        self.assertEqual(2, len(dispatches))
+        feedback = dispatches[1]['feedback']
+        self.assertEqual(('chunk-001', [1, 6]), (feedback['chunk_id'], feedback['source_lines']))
+        self.assertEqual('未译出保持原顺序的结论。', feedback['original_issues'][0]['message'])
+        self.assertIn('wrong.png', feedback['rejected_text'])
+        self.assertEqual(['inline_math', 'image'], [d['category'] for d in feedback['differences']])
+        document = self.host.source_document('fixture-paper')['translation']
+        self.assertIn('保持原顺序', document['chunks'][0]['text'])
+        self.assertIn('保持原顺序', document['segments'][0]['text'])
+
+    def test_three_failed_repairs_do_not_claim_ready_or_reset_the_budget(self):
         self.host.close()
         self.runtime = RepairingRuntime(always_fail=True)
         self.host = HostService(self.workspace, self.fixture.root / "host", reading_runtime=self.runtime)
@@ -319,15 +377,118 @@ class Stage4PreparationTests(unittest.TestCase):
         result = self.host.snapshot()["preparations"]["fixture-paper"]
         self.assertEqual("failed", result["status"])
         self.assertFalse(result["ready"])
-        self.assertEqual(2, self.host.reading_app.status("fixture-paper")["repair_rounds"])
+        blocked = self.host.reading_app.status('fixture-paper')
+        self.assertEqual(3, blocked['translation_repair']['attempts'])
+        self.assertEqual('exhausted', blocked['translation_repair']['disposition'])
+        self.host.resume_preparation('fixture-paper', request_id=uuid.uuid4().hex)
+        self.host.reading_workers['fixture-paper'].join(3)
+        self.assertFalse(self.host.reading_app.status('fixture-paper')['ready'])
+        self.assertEqual(6, self.runtime.calls.count('translate'))
         self.runtime.always_fail = False
         self.host.resume_preparation("fixture-paper", request_id=uuid.uuid4().hex)
         self.host.reading_workers["fixture-paper"].join(3)
         recovered = self.host.reading_app.status("fixture-paper")
         self.assertTrue(recovered["ready"])
         self.assertEqual(0, recovered["repair_rounds"])
-        self.assertEqual(2, recovered["attempt_history"][-1]["repair_rounds"])
-        self.assertEqual(4, self.runtime.calls.count("check"))
+        self.assertEqual(3, recovered['attempt_history'][0]['repair_rounds'])
+        self.assertEqual(6, self.runtime.calls.count('check'))
+
+    def test_advisory_and_original_defect_findings_are_saved_without_repair(self):
+        class Runtime(ReadingRuntimeDouble):
+            def check(self, *, chunks, **kwargs):
+                return {'passed': False, 'issues': {'chunk-002': '建议删除多余空格。'},
+                        'source_issues': {'chunk-003': '原文 OCR 将数字 8 写成了 B。'},
+                        'coverage': [chunk['chunk_id'] for chunk in chunks]}
+
+        runtime = Runtime()
+        self.host.reading_app.runtime = runtime
+        self.host.prepare_reading('fixture-paper', request_id=uuid.uuid4().hex)
+        self.host.reading_workers['fixture-paper'].join(3)
+        result = self.host.reading_app.status('fixture-paper')
+        self.assertTrue(result['ready'], result)
+        self.assertEqual(['chunk-001', 'chunk-002', 'chunk-003'], result['check']['coverage'])
+        self.assertEqual('format', result['check']['advisory']['chunk-002'][0]['category'])
+        self.assertEqual('source_ocr', result['check']['source_issues']['chunk-003'][0]['category'])
+        self.assertEqual(3, runtime.calls.count('translate'))
+
+    def test_category_changes_stop_at_six_dispatches_and_other_chunks_are_still_repaired(self):
+        class Runtime(ReadingRuntimeDouble):
+            categories = ('omission', 'comparison', 'reversal', 'number', 'terminology', 'continuity', 'meaning')
+
+            def __init__(self):
+                super().__init__()
+                self.repairs = []
+
+            def translate_document(self, *, segments, **kwargs):
+                return [{'id': segment['id'], 'text': segment['source_text']} for segment in segments]
+
+            def translate(self, *, chunk, **kwargs):
+                self.repairs.append(chunk['chunk_id'])
+                return chunk['source_text'] + '\n\n这是一轮修订。'
+
+            def check(self, *, chunks, **kwargs):
+                blocking = {}
+                for chunk in chunks:
+                    key = chunk['chunk_id']
+                    if key == 'chunk-001' or (key == 'chunk-002' and len(chunks) > 1):
+                        quote = chunk['source_text'].strip().split('\n')[0]
+                        blocking[key] = [{'category': self.categories[self.repairs.count('chunk-001')],
+                            'source_lines': chunk['source_lines'], 'source_quote': quote, 'translation_quote': quote,
+                            'message': '此处仍未正确转述原文细节。'}]
+                return {'coverage': [chunk['chunk_id'] for chunk in chunks], 'blocking': blocking,
+                        'advisory': {}, 'source_issues': {}}
+
+        runtime = Runtime()
+        self.host.reading_app.runtime = runtime
+        self.host.prepare_reading('fixture-paper', request_id=uuid.uuid4().hex)
+        self.host.reading_workers['fixture-paper'].join(3)
+        result = self.host.reading_app.status('fixture-paper')
+        self.assertFalse(result['ready'])
+        self.assertEqual(['chunk-001'] * 6 + ['chunk-002'], runtime.repairs)
+        self.assertEqual(['chunk-001'], list(result['check']['blocking']))
+        self.assertEqual('exhausted', result['translation_repairs']['chunk-001']['disposition'])
+        self.assertEqual(0, result['translation_repairs']['chunk-001']['chunk_remaining'])
+        document = self.host.source_document('fixture-paper')['translation']
+        self.assertEqual(1, sum('这是一轮修订。' in segment['text'] for segment in document['segments']))
+
+    def test_restart_after_second_dispatch_can_send_only_one_more_candidate(self):
+        class Runtime(RepairingRuntime):
+            def __init__(self):
+                super().__init__(always_fail=True)
+                self.second = threading.Event()
+                self.release = threading.Event()
+                self.feedback = []
+
+            def translate(self, *, chunk, **kwargs):
+                if kwargs['issue'] is None:
+                    return super().translate(chunk=chunk, **kwargs)
+                self.feedback.append(chunk.get('translation_repair'))
+                if len(self.feedback) == 2:
+                    self.second.set()
+                    self.release.wait(5)
+                    return chunk['source_text'] + '\n\n迟到的修订稿。'
+                return chunk['source_text'].replace('## Runtime', '# Runtime')
+
+            def cancel(self, source_id=None):
+                self.release.set()
+
+        runtime = Runtime()
+        self.host.reading_app.runtime = runtime
+        self.host.prepare_reading('fixture-paper', request_id=uuid.uuid4().hex)
+        self.assertTrue(runtime.second.wait(3))
+        second = self.host.reading_app.status('fixture-paper')['translation_repair']
+        self.assertEqual((2, 'dispatched'), (second['attempts'], second['disposition']))
+        self.host.close()
+        self.host = HostService(self.workspace, self.fixture.root / 'host', reading_runtime=runtime)
+        self.assertEqual('interrupted', self.host.reading_app.status('fixture-paper')['status'])
+        self.host.resume_preparation('fixture-paper', request_id=uuid.uuid4().hex)
+        self.host.reading_workers['fixture-paper'].join(3)
+        status = self.host.reading_app.status('fixture-paper')
+        self.assertEqual('failed', status['status'])
+        self.assertEqual(3, len(runtime.feedback))
+        self.assertEqual('heading_level', runtime.feedback[-1]['validation_issue']['category'])
+        self.assertIn('chunk-002', status['error'])
+        self.assertEqual(0, status['translation_repair']['remaining'])
 
     def test_host_restart_interrupts_attempt_until_explicit_resume(self):
         self.host.close()

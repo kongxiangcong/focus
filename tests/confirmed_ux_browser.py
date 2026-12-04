@@ -38,7 +38,8 @@ class Reading(ReadingRuntimeDouble):
   if figure_translations: return figure_translations[kwargs['chunk']['index']]
   index=kwargs['chunk']['index']
   long = index == 2 or (finish_case == 'long' and index == chunk_count)
-  return f'第 {index} 段译文。'+ ('\n\n'.join(['这是较长的阅读内容，用于验证滚动和大字号下的可读性。']*25) if long else '这是一段供测试阅读、回看与提问的内容。')
+  prose = '\n\n'.join(['这是较长的阅读内容，用于验证滚动和大字号下的可读性。']*25) if long else '这是一段供测试阅读、回看与提问的内容。'
+  return kwargs['chunk']['source_text'] + f'\n\n第 {index} 段译文。' + prose
  def progress(self, **kwargs): return {'topic': '确定性测试记录'}
  def overview_structure(self, **kwargs):
   from core.reading_structure import legacy_structure

@@ -218,7 +218,7 @@ class PdfReadingTests(unittest.TestCase):
         self.assertEqual('ready', document['translation']['status'], host.reading_app.status(sid))
         self.assertEqual('completed', status['status'])
         self.assertEqual(3, runtime.calls.count('translate'))
-        self.assertTrue(all(c['text'] == '已准备的译文' for c in document['translation']['chunks']))
+        self.assertTrue(all('已准备的译文' in c['text'] for c in document['translation']['chunks']))
         self.assertEqual(['1-0'], document['translation']['chunks'][-1]['blockIds'])
         self.assertIsNone(host.reading_app.status(sid)['selected_plan_id'])
         scope = host.discussion_app.bind(source_id=sid, request_id='cite-test-pdf', content='实验')

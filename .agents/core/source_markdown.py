@@ -12,6 +12,7 @@ _REFERENCE_DEFINITION = re.compile(r'^ {0,3}\[(?!\^)([^\]\n]+)\]:[ \t]*(?:\n[ \t
                                    r'(?:\n[ \t]+(?:"[^"\n]*"|\'[^\'\n]*\'|\([^()\n]*\))[ \t]*(?=\n|$))?', re.M)
 _IMAGE = re.compile(r'(?<!\\)!\[(?P<alt>[^\]\n]*)\]'
                     r'(?:(?P<target>\((?:[^()\n]|\([^()\n]*\))*\))|\[(?P<label>[^\]\n]*)\])?')
+_HTML_IMAGE = re.compile(r'<img\b[^>]*?\s+src\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))[^>]*>', re.I)
 
 
 def source_lines(markdown):
@@ -35,6 +36,23 @@ def document_language(markdown):
     if han >= 12 and han * 12 >= letters:
         return 'mixed'
     return 'en'
+
+
+def image_targets(markdown):
+    """Source spans with the stable payload of a Markdown or HTML image."""
+    labels = {' '.join(match[1].casefold().split()): match[0].split(':', 1)[-1].strip()
+              for match in _REFERENCE_DEFINITION.finditer(markdown)}
+    for image in _IMAGE.finditer(markdown):
+        if image['target'] is not None:
+            yield *image.span('target'), image['target'][1:-1]
+        else:
+            label = image['label'] or image['alt']
+            target = labels.get(' '.join(label.casefold().split()))
+            if image['label'] is not None or target is not None:
+                yield image.start(), image.end(), target if target is not None else label
+    for image in _HTML_IMAGE.finditer(markdown):
+        group = next(index for index, part in enumerate(image.groups(), 1) if part is not None)
+        yield *image.span(group), image[group]
 
 
 def has_readable_text(markdown, start, end):
