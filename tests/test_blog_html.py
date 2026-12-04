@@ -206,6 +206,15 @@ class BlogHtmlTests(unittest.TestCase):
             self.assertEqual(before[name], (blog / name).read_bytes())
         self.assertNotIn("html", app.runtime.calls)
 
+    def test_mentioning_the_math_attribute_as_prose_does_not_require_katex(self):
+        runtime = HtmlRuntime()
+        runtime.reading_body += "\n\n行内代码 `<span data-tex=x>` 展示模板语法。\n"
+        result = self._app(runtime).generate("Fixture-paper", request_id="template", authorized_by="manual_trigger")
+        self.assertEqual("completed", result["html"]["status"], result["html"])
+        html = (self.source_root / "blog/index.html").read_text(encoding="utf-8")
+        self.assertIn("&lt;span data-tex=x&gt;", html)
+        self.assertFalse("katex.render" in html, "A literal HTML example must stay as code")
+
     def test_renderer_output_must_pass_validation_before_replacing_published_html(self):
         app = self._app(HtmlRuntime())
         app.generate("Fixture-paper", request_id="req-1", authorized_by="manual_trigger")
