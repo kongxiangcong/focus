@@ -26,6 +26,8 @@ export interface ReadingViewBookmark {
 export interface ReadingTranslationSegment {
   id: string;
   text: string;
+  /** Wording has changed since the canonical Segment was first published. */
+  revised?: boolean;
   blockIds: readonly string[];
   sourceLines: readonly [number, number];
   /** Half-open Unicode code-point offsets in canonical Markdown. */

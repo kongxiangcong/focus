@@ -16,8 +16,9 @@ def repair_scope(run, chunk):
 def _progress(run, chunk, issue, *, attempts, chunk_attempts, disposition, rejection):
     return {'source_id': run['source_id'], 'bundle': run['bundle'], 'reading_version': run['reading_version'],
             'chunk_id': chunk['chunk_id'], 'source_lines': issue['source_lines'], 'category': issue['category'],
+            **({'segment_id': chunk['segment_id']} if chunk.get('segment_id') else {}),
             'severity': 'blocking', 'attempts': attempts,
-            'remaining': min(PROBLEM_ATTEMPTS - attempts, CHUNK_ATTEMPTS - chunk_attempts),
+            'remaining': max(0, min(PROBLEM_ATTEMPTS - attempts, CHUNK_ATTEMPTS - chunk_attempts)),
             'chunk_remaining': CHUNK_ATTEMPTS - chunk_attempts,
             'disposition': disposition, 'message': issue['message'],
             'differences': rejection.get('differences', [])}
@@ -25,15 +26,15 @@ def _progress(run, chunk, issue, *, attempts, chunk_attempts, disposition, rejec
 
 def _set_progress(run, progress):
     run['translation_repair'] = progress
-    run.setdefault('translation_repairs', {})[progress['chunk_id']] = progress
+    run.setdefault('translation_repairs', {})[progress.get('segment_id', progress['chunk_id'])] = progress
 
 
-def reserve_repair(run, chunk, baseline, *, scope=None):
+def reserve_repair(run, chunk, baseline, *, scope=None, issues=None):
     chunk_scope = repair_scope(run, chunk)
     ledgers = run.setdefault('repair_ledger', {})
     ledger = ledgers.setdefault(scope or chunk_scope, {'entries': [], 'baselines': {}})
     entries = ledger['entries']
-    original_issues = run['check']['blocking'][chunk['chunk_id']]
+    original_issues = issues if issues is not None else run['check']['blocking'][chunk['chunk_id']]
     saved = ledger['baselines'].setdefault(baseline, {'original_issues': original_issues})
     rejection = saved.get('last_rejection', {})
     # A targeted review can find another issue. The original report stays bound

@@ -7,7 +7,7 @@ import type { RenderMark } from "./rehype-annotations";
 type Positioned = HastNode & { position?: { start: { offset?: number }; end: { offset?: number } } };
 type TextPosition = { renderStart: number; renderEnd: number; start: number; end: number };
 const documentPositions = new WeakMap<ReadingDocument, ReturnType<typeof positionedText>>();
-type TranslatedPassage = Pick<ReadingTranslationSegment, "id" | "text">;
+type TranslatedPassage = Pick<ReadingTranslationSegment, "id" | "text" | "revised">;
 const segmentPositions = new WeakMap<TranslatedPassage, ReturnType<typeof positionedText>>();
 
 /** Project positioned Markdown text onto the same UTF-16 stream as DOM selections. */
@@ -133,8 +133,11 @@ export function noteBelongsToChunk(note: SourceNote, chunk: ReaderChunk) {
   return selection.planId === chunk.planId && selection.chunkIds.includes(chunk.chunkId);
 }
 
-function resolveQuote(text: readonly string[], span: MarkdownTextRange & { quote?: string }): MarkdownTextRange | undefined {
-  if (!span.quote) return;
+function resolveQuote(text: readonly string[], span: MarkdownTextRange & { quote?: string }, allowLegacyOffsets: boolean): MarkdownTextRange | undefined {
+  if (!span.quote) {
+    return allowLegacyOffsets && Number.isInteger(span.start) && Number.isInteger(span.end) &&
+      0 <= span.start && span.start < span.end && span.end <= text.length ? span : undefined;
+  }
   if (text.slice(Math.max(0, span.start), span.end).join("") === span.quote) return span;
   const markdown = text.join("");
   const index = markdown.indexOf(span.quote);
@@ -177,7 +180,7 @@ export function segmentNoteMarks(segment: TranslatedPassage, notes: readonly Sou
     const matching = selection.ranges.filter(span => span.segmentId === segment.id);
     if (!matching.length) return [];
     const { canonical, positions } = positionedSegment(segment);
-    const ranges = matching.flatMap(span => resolveQuote(canonical, span) ?? []).sort((a, b) => a.start - b.start);
+    const ranges = matching.flatMap(span => resolveQuote(canonical, span, !segment.revised) ?? []).sort((a, b) => a.start - b.start);
     return noteMarks(positions, noteId, ranges, 0, true);
   });
 }
@@ -199,7 +202,7 @@ export function chunkNoteMarks(chunk: ReaderChunk, layer: AnnotationLayer, notes
         const segment = segments.get(span.segmentId);
         if (!segment) return [];
         const start = Math.max(0, segment.start), trimmed = start - segment.start;
-        const range = resolveQuote(canonical.slice(start, segment.end), { ...span, start: span.start - trimmed, end: span.end - trimmed });
+        const range = resolveQuote(canonical.slice(start, segment.end), { ...span, start: span.start - trimmed, end: span.end - trimmed }, !segment.revised);
         return range ? [{ start: range.start + start, end: range.end + start }] : [];
       }).sort((a, b) => a.start - b.start);
     }

@@ -153,19 +153,54 @@ def protected_source_ranges(lines: list[str], *, strict: bool = True) -> list[tu
     return ranges
 
 
+_QUOTE_PREFIX = re.compile(r'^ {0,3}>[ \t]?')
+_INDENTED_CODE = re.compile(r'^ {0,3}\t|^ {4}')
+_THEMATIC_BREAK = re.compile(r'^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$')
+
+
+def _quoted_content(line, limit=None):
+    depth = 0
+    while depth != limit and (prefix := _QUOTE_PREFIX.match(line)):
+        depth += 1
+        line = line[prefix.end():]
+    return depth, line
+
+
 def _delimited_source_ranges(lines, *, strict):
     ranges = []
-    opening: tuple[str, int] | None = None
-    for number, line in enumerate(lines, 1):
+    opening = None
+    indent_start = indent_end = None
+    previous_depth = 0
+    starts_block = True
+    for number, raw in enumerate(lines, 1):
+        depth, line = _quoted_content(raw, opening[2] if opening is not None else None)
+        if opening is not None and opening[2] and opening[2] != depth:
+            ranges.append((opening[1], number - 1))
+            opening = None
+            starts_block = True
+        if indent_start is not None:
+            if depth == previous_depth and (not line.strip() or _INDENTED_CODE.match(line)):
+                if line.strip():
+                    indent_end = number
+                continue
+            ranges.append((indent_start, indent_end))
+            indent_start = indent_end = None
+            starts_block = True
         marker = line.strip()
         fence = _FENCE.match(line)
+        new_container = depth != previous_depth
+        previous_depth = depth
         if opening is None:
-            if fence:
-                opening = (fence[1], number)
-            elif marker in {"$$", "\\["}:
-                opening = (marker, number)
+            if fence and (fence[1][0] != "`" or "`" not in fence[2]):
+                opening = (fence[1], number, depth)
+            elif not depth and marker in {"$$", "\\["} and not _INDENTED_CODE.match(line):
+                opening = (marker, number, depth)
+            elif (starts_block or new_container) and marker and _INDENTED_CODE.match(line):
+                indent_start = indent_end = number
+            starts_block = (not marker or _ATX_HEADING.match(line) or _SETEXT_UNDERLINE.match(line)
+                            or _THEMATIC_BREAK.match(line))
         else:
-            token, start = opening
+            token, start, _ = opening
             if token[0] in {"`", "~"}:
                 closes = fence and fence[1].startswith(token) and not fence[2].strip()
             else:
@@ -173,11 +208,13 @@ def _delimited_source_ranges(lines, *, strict):
             if closes:
                 ranges.append((start, number))
                 opening = None
+                starts_block = True
+    if indent_start is not None:
+        ranges.append((indent_start, indent_end))
     if opening is not None:
-        if strict:
+        if strict and not opening[2]:
             raise WorkspaceError("reading_plan_invalid", "Source Markdown contains an unterminated protected block")
         ranges.append((opening[1], len(lines)))
-
     return ranges
 
 
@@ -189,6 +226,24 @@ def verbatim_ranges(markdown):
               for first, last in _delimited_source_ranges(lines, strict=False)]
     ranges.extend(match.span() for match in re.finditer(r'(?<!`)(`+)(?!`)[^\n]+?(?<!`)\1(?!`)', markdown))
     return ranges
+
+
+def translation_text_bounds(markdown):
+    """Trim outer prose padding while retaining the bytes of edge code blocks."""
+    start = len(markdown) - len(markdown.lstrip())
+    end = len(markdown.rstrip())
+    if start < end and (start or end < len(markdown)):
+        for first, last in verbatim_ranges(markdown):
+            if first < start < last:
+                start = first
+            if first < end < last:
+                end = last
+    return start, end
+
+
+def trim_translation(markdown):
+    start, end = translation_text_bounds(markdown)
+    return markdown[start:end]
 
 
 def normalize_translation_spacing(markdown):

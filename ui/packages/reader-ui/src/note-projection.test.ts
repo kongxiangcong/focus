@@ -55,3 +55,20 @@ it("projects selected notes by stable Segment and relocates the exact quote afte
   const ambiguous = { ...revised, text: "新句 **😀原句** 与 **😀原句**。" };
   expect(segmentNoteMarks(ambiguous, [selected])).toEqual([]);
 });
+
+it("keeps bounded historical offsets for unchanged wording and falls back to the note list after an edit", () => {
+  const segment = { id: "md-10-25", text: "甲😀原句乙" };
+  const range = { segmentId: segment.id, start: 1, end: 4 };
+  const selected: SourceNote = { ...note, selection: { layer: "translation", planId: "plan", bundleVersion: "v1",
+    readingVersion: 1, chunkIds: ["one"], ranges: [range], chunkRanges: [] } };
+  const rebuilt = { ...chunk, planId: "new", translation: `标题\n\n${segment.text}`,
+    translationProjection: { readingVersion: 1, segments: [{ id: segment.id, start: 4, end: 9 }] } };
+  expect(segmentNoteMarks(segment, [selected])).toMatchObject([{ start: 1, end: 5 }]);
+  expect(chunkNoteMarks(rebuilt, "translation", [selected])).toMatchObject([{ start: 4, end: 8 }]);
+  const edited = { ...segment, text: "另一句译文。", revised: true };
+  const editedChunk = { ...rebuilt, translation: edited.text,
+    translationProjection: { readingVersion: 1, segments: [{ id: edited.id, start: 0, end: 6, revised: true }] } };
+  expect(segmentNoteMarks(edited, [selected])).toEqual([]);
+  expect(chunkNoteMarks(editedChunk, "translation", [selected])).toEqual([]);
+  expect([...projectSourceNotes([selected], [{ id: "new", chunk: editedChunk }])]).toEqual([["new", [selected]]]);
+});

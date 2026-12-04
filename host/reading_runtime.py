@@ -147,6 +147,10 @@ class AgentReadingRuntime:
     def check(self, *, source_id, chunks, context, glossary):
         return self._candidate('Check all chunks for omissions, terminology, referents, formulas, figure captions '
             'and cross-chunk continuity by comparing each translation with its supplied source_text. '
+            'When localize_issues is present, locate only those existing blocking findings. Return a finding only '
+            'if a single exact Segment can account for the whole issue. Keep its category and message verbatim, '
+            'narrow the original lines and source/translation quotes, and give the exact segment_id. '
+            'Omission from localization does not resolve a finding. '
             'When repair_review is present, recheck the proposed translation against the original issues and '
             'source_text. Consider any new substantive errors. The baseline_translation is the earlier wording. '
             'A chunk with status source_ready is intentionally read in its original Chinese: translation=null is valid, '

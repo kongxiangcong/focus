@@ -15,6 +15,10 @@ export function preparationFailed(preparation: ReadingPreparation | undefined) {
   return !!preparation && Object.hasOwn(failures, preparation.status);
 }
 
+export function preparationResumable(preparation: ReadingPreparation) {
+  return preparation.resumable ?? ["failed", "cancelled", "interrupted"].includes(preparation.status);
+}
+
 export function preparationText(preparation: ReadingPreparation, subject = preparation.candidate ? "新计划" : "阅读") {
   const batch = preparation.step === "document" && preparation.document_batch;
   if (batch) {
@@ -56,5 +60,6 @@ export function preparationDiagnosticText(finding: ReadingPreparationDiagnostic)
   const location = finding.source_lines ? `原文 ${finding.source_lines[0]}–${finding.source_lines[1]} 行` : null;
   return [diagnosticStages[finding.stage] ?? "阅读准备", severity, diagnosticCategories[finding.category], finding.chunk_id, location,
     finding.attempts > 0 ? `${finding.attempts} 次` : null,
+    finding.remaining !== undefined ? `剩余 ${finding.remaining} 次` : null,
     dispositions[finding.disposition], finding.message].filter(Boolean).join(" · ");
 }

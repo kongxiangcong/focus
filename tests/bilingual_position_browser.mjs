@@ -135,7 +135,7 @@ try {
   const citation = chat.getByRole('button', { name: '1', exact: true });
   await branch.press('Enter');
   await readAt('阅读段落 25 用来核对阅读位置。');
-  const appendix = directory.getByRole('button', { name: '3 Appendix', exact: true });
+  const appendix = directory.getByRole('button', { name: '3 附录', exact: true });
   await appendix.and(currentSection).waitFor();
   await citation.press('Enter');
   const translationEvidence = body.locator('[data-evidence-block].is-active');
@@ -159,9 +159,9 @@ try {
   assert.deepEqual(await readingProgress(), before);
 
   await chinese.click();
-  await inBodyViewport(body.getByText('附录概述。', { exact: true }));
+  await inBodyViewport(body.getByRole('heading', { name: '附录', exact: true }));
   await appendix.press('Enter');
-  const appendixHeading = body.getByRole('heading', { name: 'Appendix', exact: true });
+  const appendixHeading = body.getByRole('heading', { name: '附录', exact: true });
   await inBodyViewport(appendixHeading);
   assert.ok(await appendixHeading.evaluate(node => document.activeElement === node));
   await appendix.and(currentSection).waitFor();

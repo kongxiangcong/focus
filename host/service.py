@@ -259,6 +259,12 @@ class HostService:
         except OSError:
             return None
 
+    def _translation_stamp(self, source_id, state):
+        directory = self.workspace / 'sources' / source_id / 'reading' / 'translations'
+        version = selected_version(state, source_id)
+        paths = [directory / f'{version}.json', *sorted(directory.glob(f'{version}-*.json'))]
+        return tuple((path.name, self._path_stamp(path)) for path in paths)
+
     def _memo_disk(self, key, stamp, compute):
         cached = self._disk_memo.get(key)
         if cached is not None and cached[0] == stamp:
@@ -411,7 +417,7 @@ class HostService:
                 state_stamp,
                 self._path_stamp(path),
                 self._path_stamp(root / 'source.json'),
-                self._path_stamp(root / 'reading' / 'translations' / f'{selected_version(selected_state, source_id)}.json'),
+                self._translation_stamp(source_id, selected_state),
                 bool(self.reading_workers.get(source_id) and self.reading_workers[source_id].is_alive()),
             )
             preparation = self._memo_disk(
@@ -459,11 +465,13 @@ class HostService:
                 state_path = self.workspace / 'state.json'
                 state_bytes = state_path.read_bytes() if state_path.exists() else b''
                 version = (state_path.stat().st_mtime_ns, len(state_bytes), hash(state_bytes)) if state_bytes else None
+                core_state = json.loads(state_bytes.decode('utf-8')) if state_bytes else {}
+                translation_stamps = tuple(self._translation_stamp(source, core_state)
+                                           for source in core_state.get('sources', {}))
                 cached = self._snapshot_cache
-                if (cached is not None and cached[0] == (page, version, self.generation)
+                if (cached is not None and cached[0] == (page, version, self.generation, translation_stamps)
                         and time.monotonic() - cached[1] < 1.0):
                     return page, copy.deepcopy(cached[2])
-                core_state = json.loads(state_bytes.decode('utf-8')) if state_bytes else {}
                 source_id = self.state.get('discussionSourceId') or core_state.get('current_source_id')
                 if source_id:
                     # Selection allocates identity and binds legacy messages. It
@@ -480,8 +488,11 @@ class HostService:
             with self.lock:
                 after_bytes = state_path.read_bytes() if state_path.exists() else b''
                 current_version = (state_path.stat().st_mtime_ns, len(after_bytes), hash(after_bytes)) if after_bytes else None
-                if page == self.page_generation and version == current_version:
-                    self._snapshot_cache = ((page, version, self.generation), time.monotonic(), copy.deepcopy(window))
+                if (page == self.page_generation and version == current_version
+                        and translation_stamps == tuple(self._translation_stamp(source, core_state)
+                                                       for source in core_state.get('sources', {}))):
+                    self._snapshot_cache = ((page, version, self.generation, translation_stamps), time.monotonic(),
+                                            copy.deepcopy(window))
                     return page, window
         raise ValueError('Workspace is closing')
 
@@ -2153,7 +2164,10 @@ class HostService:
                 if payload.get('readingVersion', reading_version) != reading_version:
                     raise WorkspaceError('reading_version_changed', '此讨论属于另一阅读轮次。')
                 preparation = self.reading_app.status(source_id, reading_version=reading_version)
-                if pending_reset(state, source_id, reading_version) or ('readingVersion' in payload and preparation
+                prepared_translation = preparation and (preparation.get('segment_authority')
+                    or (preparation.get('check') or {}).get('blocking'))
+                if pending_reset(state, source_id, reading_version) or (preparation
+                        and ('readingVersion' in payload or prepared_translation)
                         and not (preparation['selected_ready'] or (preparation['ready'] and not preparation['candidate']))):
                     raise WorkspaceError('reading_not_ready', '当前轮次仍在准备，请完成后再开始对话。')
                 reference_snapshot = self.core.reference(receipt) if receipt is not None else None

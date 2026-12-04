@@ -607,7 +607,8 @@ def _effective_reading_record(root, chunk, metadata, document=None, asset=None):
                 return {**record, 'translation': rendered, 'translation_projection': {
                     'readingVersion': document.reading_version,
                     'segments': [{'id': segment['id'], 'start': offsets[segment['id']],
-                                  'end': offsets[segment['id']] + len(segment['text'])}
+                                  'end': offsets[segment['id']] + len(segment['text']),
+                                  **({'revised': True} if segment.get('revised') else {})}
                                  for segment in document.overlapping_segments(asset['segments'], first, last)]}}
         return {**record, 'translation': None}
     if direct and record['translation'] is not None:

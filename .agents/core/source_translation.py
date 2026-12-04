@@ -5,7 +5,7 @@ from .reading_workspace import WorkspaceError, _read_document, _write_document
 from .source_blocks import SourceBlocks
 from .source_markdown import (
     MATH_RE, image_targets, normalize_translation_spacing, protected_source_ranges, source_headings, source_lines,
-    verbatim_ranges,
+    translation_text_bounds, trim_translation, verbatim_ranges,
 )
 
 
@@ -35,7 +35,7 @@ def _protected(markdown):
     return result
 
 
-def _markup_differences(expected, actual):
+def _sequence_differences(expected, actual):
     if expected == actual:
         return []
     rows, columns = len(expected), len(actual)
@@ -84,6 +84,21 @@ def _markup_differences(expected, actual):
     return differences
 
 
+def _markup_differences(expected, actual):
+    if expected == actual:
+        return []
+    ordered = []
+    for category in _MARKUP_LABELS:
+        positions = [index for index, item in enumerate(expected) if item[0] == category]
+        before = [expected[index] for index in positions]
+        after = [item for item in actual if item[0] == category]
+        for difference in _sequence_differences(before, after):
+            index = difference['index']
+            position = positions[index] if index < len(positions) else len(expected)
+            ordered.append((position, difference))
+    return [difference for _, difference in sorted(ordered, key=lambda item: item[0])]
+
+
 def _segment(source, blocks, start, end, *, original=False, coarse=False):
     ids = list(dict.fromkeys(block['block_id'] for block in blocks if block['offsets'][0] < end))
     return {
@@ -119,7 +134,7 @@ class SourceTranslation:
         return {'status': status, 'bundleVersion': self.bundle_version,
                 'readingVersion': self.reading_version, 'segments': list(segments)}
 
-    def load(self):
+    def load(self, *, validate_markup=True):
         if not self.path.is_file():
             return None
         try:
@@ -131,6 +146,12 @@ class SourceTranslation:
                 or value.get('readingVersion') != self.reading_version
                 or not self._valid(value.get('segments'))):
             return None
+        if validate_markup:
+            try:
+                for segment in value['segments']:
+                    self.validate_segment(segment, segment['text'])
+            except TranslationIssue:
+                return None
         return value
 
     def _covering_blocks(self, start, end):
@@ -149,11 +170,9 @@ class SourceTranslation:
             if not isinstance(segment, dict):
                 return False
             bounds = segment.get('sourceOffsets')
-            text = segment.get('text')
             granularity = segment.get('granularity')
             if (not isinstance(bounds, list) or len(bounds) != 2 or any(type(n) is not int for n in bounds)
-                    or not isinstance(text, str) or not text.strip()
-                    or granularity not in ('block', 'group', 'source')):
+                    or 'text' not in segment or granularity not in ('block', 'group', 'source')):
                 return False
             start, end = bounds
             if not (cursor <= start < end <= len(self.source.markdown)) or self.source.markdown[cursor:start].strip():
@@ -164,8 +183,6 @@ class SourceTranslation:
             expected = _segment(self.source, blocks, start, end,
                                 original=granularity == 'source', coarse=granularity == 'group')
             if any(segment.get(key) != value for key, value in expected.items()):
-                return False
-            if granularity == 'source' and self.source.markdown[start:end] != text:
                 return False
             cursor = end
         return not self.source.markdown[cursor:].strip()
@@ -210,12 +227,12 @@ class SourceTranslation:
         projection = self.project(segments, start, end)
         return projection[0] if projection is not None else None
 
-    def revised_segments(self, asset, segment_id, text):
+    def revised_segments(self, asset, segment_id, text, *, mark_revised=True):
         target = next((segment for segment in asset['segments'] if segment['id'] == segment_id), None)
         if target is None or target['granularity'] == 'source':
             raise TranslationIssue('source_range', '修订须对应一个可翻译的原文译段。')
         revised = dict(target)
-        self.add_candidates([revised], [{'id': segment_id, 'text': text}])
+        self.add_candidates([revised], [{'id': segment_id, 'text': text}], revising=mark_revised)
         return [revised if segment['id'] == segment_id else segment for segment in asset['segments']]
 
     def project(self, segments, start, end):
@@ -239,8 +256,8 @@ class SourceTranslation:
         if not pieces or self.source.markdown[cursor:end].strip():
             return None
         text = ''.join(pieces)
-        leading = len(text) - len(text.lstrip())
-        return text.strip(), {segment_id: offset - leading for segment_id, offset in offsets.items()}
+        leading, end = translation_text_bounds(text)
+        return text[leading:end], {segment_id: offset - leading for segment_id, offset in offsets.items()}
 
     @staticmethod
     def overlapping_segments(segments, start, end):
@@ -251,7 +268,7 @@ class SourceTranslation:
                 break
             yield segment
 
-    def add_candidates(self, segments, candidates):
+    def add_candidates(self, segments, candidates, *, revising=False):
         if not isinstance(candidates, list) or len(candidates) != len(segments):
             actual = len(candidates) if isinstance(candidates, list) else None
             raise TranslationIssue("batch_shape", f"须返回含 {len(segments)} 个译段的数组。",
@@ -262,9 +279,12 @@ class SourceTranslation:
                                        expected=segment["id"], actual=candidate.get("id") if isinstance(candidate, dict) else None)
             if not isinstance(candidate.get("text"), str) or not candidate["text"].strip():
                 raise TranslationIssue("empty_text", "译文不能为空。", segment)
-            self.validate_segment(segment, candidate['text'].strip())
+            self.validate_segment(segment, trim_translation(candidate['text']))
         for segment, candidate in zip(segments, candidates):
-            segment['text'] = normalize_translation_spacing(candidate['text']).strip()
+            text = trim_translation(normalize_translation_spacing(candidate['text']))
+            if revising and text != segment['text']:
+                segment['revised'] = True
+            segment['text'] = text
 
     @staticmethod
     def validate_markup(original, text, segment=None):
@@ -279,8 +299,12 @@ class SourceTranslation:
 
     def validate_segment(self, segment, text):
         original = self.source.markdown[slice(*segment['sourceOffsets'])]
+        if not isinstance(text, str) or not text.strip():
+            raise TranslationIssue('empty_text', '译文不能为空。', segment)
         if original == text:
             return
+        if segment.get('granularity') == 'source':
+            raise TranslationIssue('verbatim', '直接阅读原文的译段必须与规范 Markdown 一致。', segment)
         self.validate_markup(original, text, segment)
         original_lines = source_lines(original)
         text_lines = source_lines(text)

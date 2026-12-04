@@ -1,4 +1,5 @@
 """Reading recovery through the Host upload, restart, and resume entry points."""
+from contextlib import closing
 import json
 from pathlib import Path
 import threading
@@ -7,6 +8,7 @@ from unittest.mock import patch
 
 import reading_fixture
 from core import reading_application, source_translation
+from core.workspace_errors import WorkspaceError
 from test_stage4_reading import RepairingRuntime
 from workspace_fixture import HostService
 
@@ -124,6 +126,108 @@ class TranslationCommitTests(unittest.TestCase):
             self.assertNotIn('translation_commit', stored)
         finally:
             host.close()
+
+    def test_local_repair_keeps_unresolved_and_adjacent_quality_findings(self):
+        class Runtime(MappedRepair):
+            def check(self, *, chunks, **kwargs):
+                self.calls.append('check')
+                coverage = [chunk['chunk_id'] for chunk in chunks]
+                if self.calls.count('check') != 1:
+                    return {'coverage': coverage, 'blocking': {}, 'advisory': {}, 'source_issues': {}}
+                first = chunks[0]
+                cross_segment = {
+                    'category': 'comparison', 'source_lines': [1, 4],
+                    'source_quote': '\n'.join(first['source_text'].split('\n')[:4]), 'translation_quote': first['translation'],
+                    'message': '跨译段的比较方向尚未核实。'}
+                local = {
+                    'category': 'terminology', 'source_lines': [4, 4],
+                    'source_quote': 'alias address', 'translation_quote': 'alias address',
+                    'message': '别名地址需要复核。'}
+                adjacent = {'source_lines': [1, 1], 'source_quote': 'Fixture Paper', 'message': '标题措辞建议。'}
+                source_issue = {**adjacent, 'category': 'source_ocr', 'message': '标题需要核对 OCR。'}
+                return {'coverage': coverage, 'blocking': {'chunk-001': [cross_segment, local]},
+                        'advisory': {'chunk-001': [adjacent]}, 'source_issues': {'chunk-001': [source_issue]}}
+
+        fixture = reading_fixture.ReadingFixture()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        runtime = Runtime()
+        source_id = 'fixture-paper'
+        with closing(HostService(fixture._workspace()[0], fixture.root / 'host', reading_runtime=runtime,
+                                 backend_factory=lambda: None)) as host:
+            host.prepare_reading(source_id, request_id='prepare-cross-segment-findings')
+            host.reading_workers[source_id].join(5)
+            status = host.snapshot()['preparations'][source_id]
+            self.assertEqual('failed', status['status'], status)
+            self.assertEqual(1, runtime.calls.count('translate'), status)
+            findings = {item['category'] for item in status['diagnostics']}
+            self.assertTrue({'comparison', 'source_ocr', 'other'} <= findings, status)
+            self.assertNotIn('terminology', [item['category'] for item in status['diagnostics']
+                                            if item['disposition'] == 'unresolved'])
+            for version in ({}, {'readingVersion': 1}):
+                with self.subTest(version=version):
+                    with self.assertRaisesRegex(WorkspaceError, '当前轮次仍在准备'):
+                        host.start({'requestId': 'discuss-blocked-segment', 'sourceId': source_id,
+                                    'content': '核对比较方向', **version})
+
+    def test_resume_rebuilds_only_the_structurally_invalid_segment(self):
+        self.check_corrupted_segment()
+
+    def test_resume_replays_an_interrupted_structural_rebuild_without_dispatch(self):
+        self.check_corrupted_segment(interrupt=True)
+
+    def check_corrupted_segment(self, *, interrupt=False):
+        fixture = reading_fixture.ReadingFixture()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        workspace = fixture._workspace()[0]
+        source_id = 'fixture-paper'
+
+        class Runtime(MappedRepair):
+            def check(self, *, chunks, **kwargs):
+                self.calls.append('check')
+                return {'coverage': [chunk['chunk_id'] for chunk in chunks], 'blocking': {}, 'advisory': {}}
+
+        runtime = Runtime()
+        path = workspace / 'sources' / source_id / 'reading/translations/1.json'
+        with closing(HostService(workspace, fixture.root / 'host', reading_runtime=runtime)) as host:
+            host.prepare_reading(source_id, request_id='prepare-authoritative-segments')
+            host.reading_workers[source_id].join(5)
+            original = json.loads(path.read_text())
+            target = next(segment for segment in original['segments'] if segment['text'].startswith('# Fixture Paper'))
+            broken = json.loads(path.read_text())
+            next(segment for segment in broken['segments'] if segment['id'] == target['id'])['text'] = '坏掉的标题。'
+            path.write_text(json.dumps(broken))
+            invalid = host.source_document(source_id)['translation']
+            self.assertNotEqual('ready', invalid['status'])
+            self.assertNotIn('坏掉的标题。', str(invalid))
+            if interrupt:
+                write = source_translation._write_document
+                failures = []
+
+                def stop_after_document(path, value):
+                    write(path, value)
+                    if any(segment.get('revised') for segment in value.get('segments', [])):
+                        raise InterruptedCommit()
+
+                with patch.object(source_translation, '_write_document', stop_after_document), \
+                        patch.object(threading, 'excepthook', lambda args: failures.append(args.exc_value)):
+                    host.resume_preparation(source_id, request_id='interrupt-authoritative-recovery')
+                    host.reading_workers[source_id].join(5)
+                self.assertEqual(1, len(failures))
+                self.assertIsInstance(failures[0], InterruptedCommit)
+                self.assertFalse(host.snapshot()['preparations'][source_id]['ready'])
+        with closing(HostService(workspace, fixture.root / 'host', reading_runtime=runtime)) as host:
+            host.resume_preparation(source_id, request_id='resume-authoritative-segments')
+            host.reading_workers[source_id].join(5)
+            status = host.snapshot()['preparations'][source_id]
+            self.assertTrue(status['ready'], status)
+            self.assertEqual(1, runtime.calls.count('document'))
+            self.assertEqual(1, runtime.calls.count('translate'))
+            recovered = json.loads(path.read_text())
+            self.assertEqual([part for part in original['segments'] if part['id'] != target['id']],
+                             [part for part in recovered['segments'] if part['id'] != target['id']])
+            self.assertIn('已复核的局部译文。', str(recovered))
 
     def test_late_candidate_cannot_overwrite_an_independent_segment_revision(self):
         class Runtime(MappedRepair):

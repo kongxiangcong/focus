@@ -46,7 +46,7 @@ export interface ReaderChunk {
   blockIds?: readonly string[];
   sourceMarkdown: string;
   translation: string | null;
-  translationProjection?: { readingVersion: number; segments: readonly (MarkdownTextRange & { id: string })[] };
+  translationProjection?: { readingVersion: number; segments: readonly (MarkdownTextRange & { id: string; revised?: boolean })[] };
   images: readonly ReaderImage[];
   relevantGlossary: readonly GlossaryTerm[];
   presentationStatus: ChunkPresentationStatus;
@@ -299,10 +299,12 @@ export interface ReadingPreparationDiagnostic {
   bundle: string;
   reading_version: number;
   chunk_id?: string | null;
+  segment_id?: string | null;
   source_lines?: readonly [number, number] | null;
   category: string;
   severity: "blocking" | "advisory" | "source_issues";
   attempts: number;
+  remaining?: number;
   disposition: string;
   message: string;
 }

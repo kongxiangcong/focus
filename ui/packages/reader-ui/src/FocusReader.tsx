@@ -1,6 +1,6 @@
 import { useEvidenceNavigation, type EvidenceNavigation } from "./evidence-navigation";
 import type { ReadingSession } from "./reading-session";
-import { preparationFailed, preparationText } from "./reading-preparation";
+import { preparationFailed, preparationResumable, preparationText } from "./reading-preparation";
 import { ConversationReader } from "./ConversationReader";
 import { answerEvidenceKey, evidenceBySourceBlock, messageEvidence } from "./source-evidence";
 import { useLatestNotice } from "./latest-notice";
@@ -1188,7 +1188,7 @@ function UnifiedReader(props: FocusReaderProps) {
     view?.readingRevision !== undefined && props.host.activateReadingCandidate;
   const preparing = preparation?.status === "running";
   const prepFailed = preparationFailed(preparation) && !readyToOpen && !candidatePlan;
-  const resume = prepFailed && preparation && (preparation.resumable ?? ["failed", "cancelled", "interrupted"].includes(preparation.status)) ? props.host.resumePreparation : undefined;
+  const resume = prepFailed && preparation && preparationResumable(preparation) ? props.host.resumePreparation : undefined;
   const prepare = (prepFailed ? resume ?? props.host.replanSource : undefined) ?? openSource;
   const activate = canActivate ? <div className="reading-plan-action"><button type="button" disabled={busy} onClick={
     () => void run("重试打开新计划", requestId => props.host.activateReadingCandidate!(sourceId, candidatePlan, view.readingRevision!, requestId))

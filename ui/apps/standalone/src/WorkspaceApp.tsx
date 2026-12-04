@@ -3,7 +3,7 @@ import { Fragment } from "react";
 import { NavigationResize } from "./NavigationResize";
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createReaderId, type BlogArtifactName, type BlogArtifactStatus, type BlogRegenerationTarget, type BlogStatus, type IngestionItem, type ProcessingBatch, type SourceDeletionImpact, type LibrarySource, type LibraryTopic, type ReaderHost, type ReaderHostResult, type ReadingPreparationDiagnostic, type ReadingVersion, type ReadingWindow } from "@focus/reader-contracts";
-import { FocusReader, AgentControls, readingFontSizes, preparationDiagnosticText, preparationFailed as hasPreparationFailure, preparationStepText, preparationText, useEvidenceNavigation, BookOpen, ChatBubble, DocText, ReaderConfirmation, type ReaderConfirmationInput, type ReadingMode } from "@focus/reader-ui";
+import { FocusReader, AgentControls, readingFontSizes, preparationDiagnosticText, preparationFailed as hasPreparationFailure, preparationResumable, preparationStepText, preparationText, useEvidenceNavigation, BookOpen, ChatBubble, DocText, ReaderConfirmation, type ReaderConfirmationInput, type ReadingMode } from "@focus/reader-ui";
 import { BackendSetupPanel } from "./BackendSetupPanel";
 import { WorkspaceSelection } from './WorkspaceSelection';
 import { UploadTopicPicker } from "./UploadTopicPicker";
@@ -398,7 +398,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   }
   async function retryPreparation(sourceId: string) {
     const prepared = view?.preparations?.[sourceId];
-    if (prepared && (prepared.resumable ?? ["failed", "cancelled", "interrupted"].includes(prepared.status)) && host.resumePreparation) {
+    if (prepared && preparationResumable(prepared) && host.resumePreparation) {
       await operate("准备阅读", () => identified(`resume:${sourceId}`, id => host.resumePreparation!(sourceId, id)));
     } else if (host.replanSource) {
       await operate("准备阅读", () => identified(`replan:${sourceId}`, id => host.replanSource!(sourceId, id)));

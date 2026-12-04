@@ -3,6 +3,7 @@ from collections import Counter
 import re
 import unittest
 
+from core.source_markdown import normalize_translation_spacing
 from core.source_translation import SourceTranslation, TranslationIssue
 from core.translation_quality import normalize_quality_report
 
@@ -89,6 +90,20 @@ class TranslationMarkupEvaluationTests(unittest.TestCase):
                 if structural_pass != review['passed']:
                     discrepancies.append(name)
         self.assertEqual(['state-reordered', 'state-roles-reversed', 'comparison-direction-reversed'], discrepancies)
+
+    def test_indented_and_blockquote_code_stays_byte_exact(self):
+        for block in ('    value = "甲  乙"', '> ```\n> value = "甲  乙"\n> ```'):
+            with self.subTest(block=block):
+                original = f'English prose.\n\n{block}'
+                translated = f'中文  正文。\n\n{block}'
+                SourceTranslation.validate_markup(original, translated)
+                self.assertEqual('verbatim', markup_differences(original, translated.replace('甲  乙', '甲乙'))[0][0])
+                self.assertEqual(f'中文正文。\n\n{block}', normalize_translation_spacing(translated))
+
+    def test_images_may_move_relative_to_math(self):
+        source = '![Architecture](images/a.png) relates to $x$.'
+        translated = '$x$ 对应 ![Architecture](images/a.png)。'
+        self.assertEqual([], markup_differences(source, translated))
 
     def test_repeat_count_code_and_meaningful_tex_space_remain_strict(self):
         for name, candidate, differences, counts in CONTROL_CASES:

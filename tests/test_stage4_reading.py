@@ -177,7 +177,7 @@ class Stage4PreparationTests(unittest.TestCase):
             {"source_lines": [5, 6], "section_path": path, "images": ["images/image-001.png"]},
             {"source_lines": [7, 10], "section_path": ["Fixture Paper", "Runtime"], "images": []},
             {"source_lines": [11, 12], "section_path": ["Fixture Paper", "Results"], "images": []},
-        ]}
+        ], "glossary": [["alias address", "别名地址"], ["array", "阵列"], ["unused term", "不应投影"]]}
 
         class Runtime(PlanningRuntime):
             def translate_document(self, *, segments, **kwargs):
@@ -311,6 +311,49 @@ class Stage4PreparationTests(unittest.TestCase):
         self.assertIn('按约定的别名地址', backup['chunks'][0]['record']['translation'])
         self.host.switch_reading_version(source, 1)
         self.assertEqual(replanned, self.host.source_document(source)['translation'])
+
+    def test_replan_with_new_glossary_checks_and_tracks_its_staged_translation(self):
+        source = 'fixture-paper'
+        reading = self.workspace / 'sources' / source / 'reading'
+        plan_path = reading / 'plans/plan-001/chunks.jsonl'
+        draft = {'chunks': [{key: item[key] for key in ('source_lines', 'section_path', 'images')}
+                            for item in map(json.loads, plan_path.read_text().splitlines())],
+                 'glossary': [['alias address', '新术语']]}
+
+        class Runtime(PlanningRuntime):
+            def translate_document(self, *, segments, **kwargs):
+                return [{'id': part['id'], 'text': part['source_text']} for part in segments]
+
+            def check(self, *, chunks, glossary, **kwargs):
+                notice = any(term['translation'] == '新术语' for term in glossary)
+                self.calls.append(('check', notice))
+                return {'coverage': [chunk['chunk_id'] for chunk in chunks], 'blocking': {}, 'advisory': {}}
+
+        self.host.reading_app.runtime = runtime = Runtime(draft)
+        self.host.prepare_reading(source, request_id='prepare-before-new-glossary')
+        self.host.reading_workers[source].join(5)
+        original = self.host.source_document(source)['translation']
+        self.host.prepare_reading(source, request_id='replan-new-glossary', rebuild=True)
+        self.host.reading_workers[source].join(5)
+        status = self.host.snapshot()['preparations'][source]
+        self.assertTrue(status['selected_ready'] and status['ready'], status)
+        self.assertIn(('check', True), runtime.calls)
+        self.assertEqual(original, self.host.source_document(source)['translation'])
+
+        # Revising a candidate writes its own asset. Invalidating that file
+        # must invalidate the cached candidate while the selected Plan remains ready.
+        self.host.revise_candidate_glossary(source, {'planId': status['plan_id'],
+            'expectedGlossaryRevision': status['glossary_revision'], 'requestId': 'stage-private-glossary-asset',
+            'terms': [{'source': 'alias address', 'translation': '另一个术语'}]})
+        self.host.reading_workers[source].join(5)
+        ready = self.host.snapshot()['preparations'][source]
+        self.assertTrue(ready['selected_ready'] and ready['ready'], ready)
+        staged = reading / 'translations' / f"1-{ready['plan_id']}.json"
+        self.assertTrue(self.host.event_snapshot()[1]['preparations'][source]['ready'])
+        staged.write_text('{}')
+        invalid = self.host.event_snapshot()[1]['preparations'][source]
+        self.assertFalse(invalid['ready'], invalid)
+        self.assertTrue(invalid['selected_ready'], invalid)
 
     def test_first_entry_creates_complete_candidate_without_selecting_plan(self):
         self.host.close()

@@ -17,22 +17,30 @@ def preparation_diagnostics(run):
     repairs = run.get('translation_repairs', {})
     for severity in SEVERITIES:
         for chunk_id, issues in check.get(severity, {}).items():
-            progress = repairs.get(chunk_id, {}) if severity == 'blocking' else {}
             for issue in issues:
+                progress = next((item for item in repairs.values()
+                    if severity == 'blocking' and item['chunk_id'] == chunk_id
+                    and item['category'] == issue['category'] and item['source_lines'] == issue['source_lines']
+                    and item['disposition'] != 'accepted'), {})
                 findings.append({**scope, 'chunk_id': chunk_id,
+                    **({'segment_id': issue['segment_id']} if issue.get('segment_id') else {}),
+                    **({'remaining': progress['remaining']} if 'remaining' in progress else {}),
                     'stage': 'repair' if progress else 'check', 'source_lines': issue['source_lines'],
                     'category': issue['category'], 'severity': severity, 'message': issue['message'][:500],
                     'attempts': progress.get('attempts', 0),
                     'disposition': progress.get('disposition') or ('unresolved' if severity == 'blocking' else 'recorded')})
-    for finding in run.get('translation_recovery', {}).values():
-        findings.append({**scope, 'attempts': 0, **finding})
-    for chunk_id, progress in repairs.items():
+    for key, finding in run.get('translation_recovery', {}).items():
+        progress = repairs.get(key, {})
+        findings.append({**scope, 'attempts': progress.get('attempts', 0), **finding,
+                         **({'remaining': progress['remaining']} if 'remaining' in progress else {})})
+    for progress in repairs.values():
         differences = progress.get('differences', [])
         if not differences:
             continue
         category = differences[0]['category']
-        findings.append({**scope, 'chunk_id': chunk_id, 'stage': 'repair',
-                         'source_lines': progress['source_lines'], 'category': category, 'severity': 'blocking',
+        findings.append({**scope, 'chunk_id': progress['chunk_id'], 'stage': 'repair',
+                         **({'segment_id': progress['segment_id']} if progress.get('segment_id') else {}),
+                         'remaining': progress['remaining'], 'source_lines': progress['source_lines'], 'category': category, 'severity': 'blocking',
                          'attempts': progress['attempts'], 'disposition': 'structure_rejected',
                          'message': f'最近一份候选译文有 {len(differences)} 项受保护内容不匹配。'})
     issue = run.get('translation_issue')
