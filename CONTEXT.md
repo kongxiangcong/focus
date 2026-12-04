@@ -87,7 +87,7 @@ _Avoid_: Temporary extraction, duplicate source tree, Reading Plan
 _Avoid_: Reading Plan, Reading Record, source bundle
 
 **Reading Blog**:
-Blog Output 中按 `reading-blog-guide.md`（带读博客方法）生成的技术细读长文（`blog.md`）；以问题组织材料、解释方法成立的原因。
+Blog Output 中按 [Host 写作提示词](host/prompts/reading_blog.md)生成的技术细读长文（`blog.md`）；以问题组织材料、解释方法成立的原因。
 _Avoid_: full translation, section-by-section summary, paper2blog（历史资产名）
 
 **article-blog**:

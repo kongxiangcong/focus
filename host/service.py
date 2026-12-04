@@ -2578,14 +2578,11 @@ class HostService:
                                           purpose='discussion' if discussion else 'business', selection=selection)
             with self.lock:
                 self.backend = backend
-            instructions = ("You are the FOCUS Source discussion assistant. Reply in the reader's language. "
-                            "Use the focus dynamic tool for bound Source evidence and Source Note candidates. "
-                            "Use runtime web tools for external supplementary evidence when needed. "
-                            "For every source-backed claim, call focus cite with an exact canonical Markdown quote and a line range or block IDs. "
-                            "Insert its returned [[e:ID]] marker immediately after the supported claim. Never invent markers. "
-                            "Cite validates location, not interpretation: distinguish assumptions and limitations. "
-                            "External web evidence uses normal linked citations, never source markers.\n" +
-                            self.discussion_app.method()) if discussion else self._instructions()
+            if discussion:
+                instructions = (Path(__file__).resolve().parent / 'prompts' / 'source_discussion.md').read_text(
+                    encoding='utf-8')
+            else:
+                instructions = self._instructions()
             turn_skills = ()
             resume_key = None
             self._phase('连接助手', 'sessionStart')

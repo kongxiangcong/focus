@@ -22,7 +22,8 @@
 | `host/` | 本地 Web Host、HTTP 服务、AI Backend 适配、工作区生命周期 | `python -m host --network` 启动 |
 | `.agents/core/` | 确定性 Core：Source Library、Reading Plan、Cursor、Notes、Discussion、Ingestion、Blog | 不依赖 UI，也不读环境凭据 |
 | `.agents/skills/` | 仍在使用的 Agent skill | `article-parser` 为解析入口；其余为设计/动效参考包 |
-| `methods/` | 写作方法包 | `article-blog`（带读博客）+ 内置 KaTeX 资源；`source-discussion` |
+| `host/prompts/` | 带读博客与来源讨论的固定指令 | Web Host 按模块路径加载，DSH 共用博客指令 |
+| `.agents/core/assets/katex/` | 离线公式渲染所需的 CSS、JS 和字体 | Core 生成单文件博客 HTML 时内嵌 |
 | `ui/` | pnpm 工作区：`packages/reader-ui`、`packages/reader-contracts`、`apps/standalone` | 依赖方向固定为 Host → Adapter → ReaderHost → Reader UI |
 | `integrations/` | DSH 插件（`dsh-focus`）与 Linux 启动脚本 | 可选集成，不属于网页主路径 |
 | `tests/` | Python Core/Host 测试、浏览器验收脚本、`probes/` 探针 | 见“测试”一节 |

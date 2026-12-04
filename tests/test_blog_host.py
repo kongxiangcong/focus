@@ -51,7 +51,7 @@ class ControlledBlogRuntime:
         self.reading_body = FIXTURE.READING_BLOG
 
 
-    def write_artifact(self, *, artifact, bundle, candidate, method_dir, network):
+    def write_artifact(self, *, artifact, bundle, candidate, network):
         self.calls.append(artifact)
         self.entered.set()
         self.release.wait(10)
@@ -155,7 +155,12 @@ class BlogHostTests(unittest.TestCase):
 
         blog = self.source_root / "blog"
         self.assertTrue((blog / "blog.md").is_file())
-        self.assertTrue((blog / "index.html").is_file())
+        html = (blog / "index.html").read_text(encoding="utf-8")
+        self.assertIn("设计原因展开[1]", html)
+        self.assertIn("<h2>参考文献</h2>", html)
+        self.assertIn("Fixture Authors.", html)
+        self.assertIn("data:image/png;base64,", html)
+        self.assertNotIn("Evidence Map", html)
         self.assertEqual("completed", status["artifacts"]["reading_blog"]["status"])
         self.assertEqual("completed", status["artifacts"]["html"]["status"])
         self.assertEqual(["reading_blog"], self.runtime.calls)

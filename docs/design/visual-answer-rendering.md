@@ -41,4 +41,4 @@
 
 2026-12-02 使用 agy 的 gemini-4-neon-medium、medium effort 复审上述修订版。审核原文结论：“同意定稿，进入独立原型阶段。” 未发现阻碍设计可行性的事项。复审特别指出，严格原表核验下的有效出图率，以及 SDK 的渲染前解析树检查能力，均须按上表实测。
 
-[Host 消息生命周期](../../host/service.py) · [回答与证据协议](../../methods/source-discussion/METHOD.md) · [当前回答入口](../../ui/packages/reader-ui/src/ConversationReader.tsx) · [前端证据过滤](../../ui/packages/reader-ui/src/source-evidence.ts) · [OpenUI Lang](https://www.openui.com/docs/openui-lang/overview) · [Renderer](https://www.openui.com/docs/openui-lang/renderer)
+[Host 消息生命周期](../../host/service.py) · [回答与证据协议](../../host/prompts/source_discussion.md) · [当前回答入口](../../ui/packages/reader-ui/src/ConversationReader.tsx) · [前端证据过滤](../../ui/packages/reader-ui/src/source-evidence.ts) · [OpenUI Lang](https://www.openui.com/docs/openui-lang/overview) · [Renderer](https://www.openui.com/docs/openui-lang/renderer)

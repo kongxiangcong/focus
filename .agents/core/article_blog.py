@@ -1,10 +1,8 @@
 """Blog Output: product layout, metadata bindings and the shared article-blog validator.
 
-Core is the only writer of `sources/<source-id>/blog/`. The versioned method
-pack `methods/article-blog/` owns the method content; this module owns the
-product contract that every Blog Output must satisfy, including the metadata
-bindings (Source ID, Bundle fingerprint and article-blog method version) and
-the shared validator used before any candidate is published.
+Core is the only writer of `sources/<source-id>/blog/`. This module owns the
+Blog Output metadata bindings (Source ID, Bundle fingerprint and article-blog
+format version) and the validators used before any candidate is published.
 """
 
 from __future__ import annotations
@@ -450,6 +448,8 @@ def check_html(
     text = html_text.strip()
     if not text:
         return ["index.html is empty"], []
+    if len(text) < 1000:
+        errors.append("index.html is incomplete")
     lowered = text.lower()
     if not lowered.startswith("<!doctype html"):
         errors.append("index.html is not a complete HTML document")
@@ -538,12 +538,10 @@ def validate_blog_candidate(
     if require_html:
         html_path = blog_dir / "index.html"
         if not html_path.is_file():
-            errors.append("index.html is missing; run the render command")
+            errors.append("index.html is missing")
         else:
             rendered = _read_text(html_path)
             html_chars = len(rendered)
-            if len(rendered.strip()) < 1000:
-                errors.append("index.html is incomplete")
             html_errors, html_warnings = check_html(rendered)
             errors.extend(html_errors)
             warnings.extend(html_warnings)
@@ -717,8 +715,8 @@ class BlogCore:
                     metadata.setdefault("artifacts", {})[name] = {"status": status, "updated_at": _now()}
             if warnings is not None:
                 metadata["warnings"] = list(warnings)
-            # Upgrade only on an explicit, successful artifact publication. Legacy files stay on disk.
-            if files:
+            # A new Reading Blog upgrades the format. HTML-only publication preserves it.
+            if ARTIFACT_FILES[READING_BLOG] in files:
                 metadata["method_version"] = ARTICLE_BLOG_METHOD_VERSION
                 metadata["artifacts"] = {name: metadata["artifacts"][name] for name in DISPLAY_ARTIFACTS}
                 metadata.pop("value_analysis_applicability", None)

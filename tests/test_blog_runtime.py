@@ -21,7 +21,6 @@ class RecordingAgentBlogRuntime(AgentBlogRuntime):
 
 class BlogRuntimeTests(unittest.TestCase):
     def test_returns_structured_articles_without_model_file_writes(self):
-        root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
             bundle = base / "bundle"
@@ -36,7 +35,7 @@ class BlogRuntimeTests(unittest.TestCase):
 
             reading = runtime.write_artifact(
                 artifact="reading_blog", bundle=bundle, candidate=candidate,
-                method_dir=root / "methods/article-blog", network=False,
+                network=False,
             )
 
 
@@ -49,6 +48,10 @@ class BlogRuntimeTests(unittest.TestCase):
                 self.assertIn("==关键结论或因果关系==", prompt)
                 self.assertIn("不跳级", prompt)
                 self.assertIn("保留条件、否定和不确定性", prompt)
+                self.assertIn("文内 [n]", prompt)
+                self.assertIn("## 参考文献", prompt)
+                self.assertNotIn("文内以作者／团队与年份", prompt)
+                self.assertNotIn("两篇正文", prompt)
 
 
 if __name__ == "__main__":

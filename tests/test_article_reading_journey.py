@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+from core.blog_renderer import prepare_registered
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,7 +26,6 @@ def load_module(name: str, path: Path):
 
 
 ARTICLE = load_module("journey_article", ROOT / ".agents/skills/article-parser/scripts/article_parser.py")
-ARTICLE_BLOG = load_module("journey_article_blog", ROOT / "methods" / "article-blog" / "scripts" / "article2blog.py")
 
 
 class ArticleReadingJourneyTests(unittest.TestCase):
@@ -102,20 +103,8 @@ class ArticleReadingJourneyTests(unittest.TestCase):
         self.assertIsNone(current["translation"])
         self.assertEqual(source_id, core.reading_window()["source"]["source_id"])
 
-        code, rejected = self._run(
-            ARTICLE_BLOG,
-            [
-                "prepare",
-                "--workspace",
-                str(workspace),
-                "--source-id",
-                source_id,
-                "--candidate",
-                str(self.root / "blog-candidate"),
-            ],
-        )
-        self.assertEqual(0, code)
-        self.assertEqual("article_html", rejected["metadata"]["source_kind"])
+        prepared = prepare_registered(workspace, source_id, self.root / "blog-candidate")
+        self.assertEqual("article_html", prepared["metadata"]["source_kind"])
 
 
 if __name__ == "__main__":

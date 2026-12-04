@@ -119,7 +119,7 @@ class RecordingRuntime:
         self.warnings = warnings or []
 
 
-    def write_artifact(self, *, artifact, bundle, candidate, method_dir, network):
+    def write_artifact(self, *, artifact, bundle, candidate, network):
         self.calls += 1
         self.artifacts.append(artifact)
         if self.files is not None:
@@ -139,7 +139,7 @@ class FailingRuntime(RecordingRuntime):
         self.transient = transient
         self.failures = failures
 
-    def write_artifact(self, *, artifact, bundle, candidate, method_dir, network):
+    def write_artifact(self, *, artifact, bundle, candidate, network):
         self.calls += 1
         if self.calls <= self.failures:
             raise BlogExternalError(self.error_id, "runtime could not write the artifact", transient=self.transient)
@@ -157,7 +157,7 @@ class LateRuntime(RecordingRuntime):
         self.started = threading.Event()
         self.release = threading.Event()
 
-    def write_artifact(self, *, artifact, bundle, candidate, method_dir, network):
+    def write_artifact(self, *, artifact, bundle, candidate, network):
         self.calls += 1
         self.started.set()
         self.release.wait(10)
