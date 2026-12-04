@@ -215,6 +215,10 @@ class Stage4PreparationTests(unittest.TestCase):
         corrected = next(segment for segment in before["segments"] if segment["sourceLines"] == [4, 5])
         self.assertEqual("别名地址保留来源顺序。两行共用一份译文。", corrected["text"])
         self.assertEqual([6, 6], before["segments"][before["segments"].index(corrected) + 1]["sourceLines"])
+        detached = source / 'reading/plans/plan-001/records/chunk-001.json'
+        saved = json.loads(detached.read_text())
+        detached.write_text(json.dumps({**saved, 'translation': {'stale': True}, 'translation_meta': None}))
+        self.assertEqual(before, self.host.source_document(source_id)['translation'])
         calls = runtime.calls.count("document")
 
         self.host.prepare_reading(source_id, request_id="replan-shared-translation", rebuild=True)

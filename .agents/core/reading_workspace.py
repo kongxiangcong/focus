@@ -466,8 +466,11 @@ def _validate_note(note: Any) -> bool:
     )
 
 
-def _read_reading_record(path: Path, chunk_id: str) -> dict[str, Any]:
+def _read_reading_record(path: Path, chunk_id: str, *, use_translation=True) -> dict[str, Any]:
     value = _read_document(path)
+    if not use_translation:
+        value = {**value, 'translation': None}
+        value.pop('translation_meta', None)
     if (
         (set(value) - {"translation_meta"}) != READING_RECORD_KEYS
         or value.get("chunk_id") != chunk_id
@@ -593,7 +596,7 @@ def _chunk_presentation(
 
 def _effective_reading_record(root, chunk, metadata, document=None, asset=None):
     key = chunk['chunk_id']
-    record = _read_reading_record(root / 'records' / f'{key}.json', key)
+    record = _read_reading_record(root / 'records' / f'{key}.json', key, use_translation=document is None)
     direct = not _needs_translation(metadata, chunk)
     if document is not None:
         if asset and not direct:

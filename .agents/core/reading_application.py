@@ -343,10 +343,10 @@ class ReadingCore:
 
         for chunk in _read_chunk_records(root / 'chunks.jsonl'):
             key = chunk['chunk_id']
-            record = _read_reading_record(root / 'records' / f'{key}.json', key)
+            stored = _read_reading_record(root / 'records' / f'{key}.json', key)['translation'] if use_records else None
             start, end = translation.interval(chunk['source_lines'])
             add_unplanned(cursor, start)
-            segments.extend(translation.segments(start, end, translated=record['translation'] if use_records else None,
+            segments.extend(translation.segments(start, end, translated=stored,
                 original=keep_original or not _needs_translation(metadata, chunk)))
             cursor = end
         add_unplanned(cursor, len(translation.source.markdown))
