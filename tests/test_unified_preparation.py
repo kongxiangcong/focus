@@ -141,6 +141,47 @@ class UnifiedPreparationTests(unittest.TestCase):
             self.reading.continue_context.set()
             self.reading.continue_check.set()
 
+    def test_upload_cleans_spacing_only_in_translation_prose(self):
+        protected = (
+            '公式 $\\text{甲  乙}$，with an explanation，行内代码 `甲  乙`，'
+            '图片 ![甲  乙](https://example.org/figure.png "甲  乙")，'
+            '链接 [甲  乙](https://example.org/figure\\) "标题 )甲  乙")，'
+            '高亮 ==甲  乙==，原样标记 <code data-label="甲  乙">甲  乙</code>。  \n'
+            'The following sentence preserves the Markdown line break.\n\n'
+            'An ambiguous link [paper](https://example.org/a(b(c)) "甲  乙").\n'
+            '\n```python\nprint("甲  乙")\n```\n\n'
+            '$$\n\\text{甲  乙}\n$$\n'
+        )
+        original = ('# Demonstration\n\nThe first paragraph demonstrates protected Markdown.\n\n'
+                    'This is the English opening. ' + protected)
+
+        class SpacingRuntime(PausedReading):
+            def plan(self, **kwargs):
+                draft = super().plan(**kwargs)
+                draft['chunks'][0]['images'] = []
+                return draft
+
+            def translate_document(self, *, segments, **kwargs):
+                self.calls.append('document')
+                return [{'id': segment['id'], 'text': segment['source_text']
+                         .replace('This is the English opening. ', '译文  开头。')
+                         .replace('with an explanation', '紧接  说明')} for segment in segments]
+
+        self.use_runtime(SpacingRuntime())
+        route = self.upload('translation-spacing.md', original.encode())
+        self.reading.continue_context.set()
+        self.reading.continue_check.set()
+        self.assertTrue(self.wait_ready(route)['ready'])
+        document = self.request('GET', route + '/document')
+        self.assertEqual(original, document['markdown'])
+        expected = (original.replace('This is the English opening. ', '译文开头。')
+                    .replace('with an explanation', '紧接说明'))
+        actual = original
+        for segment in reversed(document['translation']['segments']):
+            first, last = segment['sourceOffsets']
+            actual = actual[:first] + segment['text'] + actual[last:]
+        self.assertEqual(expected, actual)
+
     def test_chinese_upload_waits_for_chunks_without_translating(self):
         self.use_runtime(PausedReading())
         try:

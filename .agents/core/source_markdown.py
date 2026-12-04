@@ -13,6 +13,22 @@ _REFERENCE_DEFINITION = re.compile(r'^ {0,3}\[(?!\^)([^\]\n]+)\]:[ \t]*(?:\n[ \t
 _IMAGE = re.compile(r'(?<!\\)!\[(?P<alt>[^\]\n]*)\]'
                     r'(?:(?P<target>\((?:[^()\n]|\([^()\n]*\))*\))|\[(?P<label>[^\]\n]*)\])?')
 _HTML_IMAGE = re.compile(r'<img\b[^>]*?\s+src\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))[^>]*>', re.I)
+MATH_RE = re.compile(
+    r'(?P<block>(?<!\\)\$\$[\s\S]+?(?<!\\)\$\$|(?<!\\)\\\[[\s\S]+?\\\])'
+    r'|(?P<inline>(?<![\\$])\$(?!\$)(?:\\[^\n]|[^\n$\\])+?\$(?!\$)|(?<!\\)\\\([\s\S]+?\\\))'
+)
+
+_SPACING_LINK = re.compile(
+    r'(?<!\\)!?\[[^\[\]\n]*\]'
+    r'''(?:\((?:[^()'"\\\n]|\\[^\n]|\([^()\\\n]*\)|"(?:[^"\\\n]|\\[^\n])*"|'(?:[^'\\\n]|\\[^\n])*')*\)'''
+    r'|\[[^\[\]\n]*\])?(?![\[(])'
+)
+_SPACING_HTML = re.compile(r'<!--.*?-->|<(?P<tag>[a-z][\w-]*)\b(?:[^\'">]|"[^"]*"|\'[^\']*\')*>'
+                           r'.*?</(?P=tag)\s*>', re.I | re.S)
+_SPACING_LITERAL = re.compile(r'==[^=\n]+==|(?:https?://|www\.)[^\s<>]+', re.I)
+_AMBIGUOUS_SPACING_MARKUP = re.compile(r'[\[\]<>\\$`|]|^(?: {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]| {4}|\t)', re.M)
+_HAN = r'[\u3400-\u9fff\U00020000-\U000323af]'
+_EXTRA_HAN_SPACES = re.compile(rf'(?<={_HAN}) {{2,}}(?={_HAN})')
 
 
 def source_lines(markdown):
@@ -173,6 +189,30 @@ def verbatim_ranges(markdown):
               for first, last in _delimited_source_ranges(lines, strict=False)]
     ranges.extend(match.span() for match in re.finditer(r'(?<!`)(`+)(?!`)[^\n]+?(?<!`)\1(?!`)', markdown))
     return ranges
+
+
+def normalize_translation_spacing(markdown):
+    """Delete repeated ASCII spaces between Han characters in plain translation prose."""
+    # A raw HTML block can extend past its closing tag to the next blank line.
+    if not _EXTRA_HAN_SPACES.search(markdown) or re.search(r'^ {0,3}<', markdown, re.M):
+        return markdown
+
+    ranges = verbatim_ranges(markdown)
+    for pattern in (MATH_RE, _REFERENCE_DEFINITION, _SPACING_LINK, _HTML_IMAGE, _SPACING_HTML, _SPACING_LITERAL):
+        ranges.extend(match.span() for match in pattern.finditer(markdown))
+    cursor = 0
+    pieces = []
+    for start, end in sorted(ranges) + [(len(markdown), len(markdown))]:
+        if end <= cursor:
+            continue
+        prose = markdown[cursor:max(start, cursor)]
+        # A residual delimiter or container can change how Markdown reads later lines.
+        # Leave this candidate intact when a plain-text span cannot be established.
+        if _AMBIGUOUS_SPACING_MARKUP.search(prose):
+            return markdown
+        pieces.extend((_EXTRA_HAN_SPACES.sub('', prose), markdown[max(start, cursor):end]))
+        cursor = end
+    return ''.join(pieces)
 
 
 class SourceHeading(NamedTuple):

@@ -1,16 +1,14 @@
 """The translated Source Document and its canonical Markdown locations."""
 from bisect import bisect_right
-import re
 
 from .reading_workspace import WorkspaceError, _read_document, _write_document
 from .source_blocks import SourceBlocks
-from .source_markdown import image_targets, protected_source_ranges, source_headings, source_lines, verbatim_ranges
-
-
-_MATH = re.compile(
-    r'(?P<block>(?<!\\)\$\$[\s\S]+?(?<!\\)\$\$|(?<!\\)\\\[[\s\S]+?\\\])'
-    r'|(?P<inline>(?<![\\$])\$(?!\$)(?:\\[^\n]|[^\n$\\])+?\$(?!\$)|(?<!\\)\\\([\s\S]+?\\\))'
+from .source_markdown import (
+    MATH_RE, image_targets, normalize_translation_spacing, protected_source_ranges, source_headings, source_lines,
+    verbatim_ranges,
 )
+
+
 _MARKUP_LABELS = {'image': '图片链接', 'inline_math': '行内公式',
                   'block_math': '块级公式', 'verbatim': '原样保留的内容'}
 
@@ -22,7 +20,7 @@ def _protected(markdown):
         if start < cursor:
             continue
         spans.extend((match.start(), match.end(), 'block_math' if match['block'] else 'inline_math', match[0])
-                     for match in _MATH.finditer(markdown, cursor, start))
+                     for match in MATH_RE.finditer(markdown, cursor, start))
         if start < end:
             token = markdown[start:end]
             spans.append((start, end, 'block_math' if token.lstrip().startswith(('$$', '\\[')) else 'verbatim', token))
@@ -251,7 +249,7 @@ class SourceTranslation:
                 raise TranslationIssue("empty_text", "译文不能为空。", segment)
             self.validate_segment(segment, candidate['text'].strip())
         for segment, candidate in zip(segments, candidates):
-            segment['text'] = candidate['text'].strip()
+            segment['text'] = normalize_translation_spacing(candidate['text']).strip()
 
     @staticmethod
     def validate_markup(original, text, segment=None):
