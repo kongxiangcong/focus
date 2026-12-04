@@ -303,7 +303,7 @@ class UnifiedPreparationTests(unittest.TestCase):
                         raise TimeoutError('Test did not release recovery')
                 if self.advisory_only:
                     return {'passed': False, 'coverage': coverage, 'issues': {coverage[0]: '删掉多余空格。'}}
-                quote = 'Table 1 reports throughput.'
+                quote = 'Table 1 reports throughput'
                 segment = next(part for part in chunks[0]['translation_segments'] if quote in part['source_text'])
                 return {'coverage': coverage, 'advisory': {}, 'blocking': {coverage[0]: [{
                     'category': 'reversal', 'message': '结论的方向颠倒了。', 'segment_id': segment['id'],

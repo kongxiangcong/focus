@@ -287,6 +287,16 @@ class Stage4PreparationTests(unittest.TestCase):
         self.assertEqual([segment['id'] for segment in original['segments']], [segment['id'] for segment in revised['segments']])
         self.assertEqual(original['segments'][-1], revised['segments'][-1])
 
+        self.host.prepare_reading(source, request_id='replan-approved-mapped-glossary', rebuild=True)
+        self.host.reading_workers[source].join(5)
+        newer = self.host.snapshot()
+        plan = newer['preparations'][source]
+        self.assertTrue(plan['ready'], plan)
+        self.host.activate_reading_candidate(source, {'planId': plan['plan_id'],
+            'readingRevision': newer['readingRevision'], 'requestId': 'activate-replan-approved-glossary'})
+        replanned = self.host.source_document(source)['translation']
+        self.assertEqual(revised['segments'], replanned['segments'])
+
         self.host.reset_source_reading(source, {'requestId': 'reread-mapped-glossary', 'confirmed': True})
         self.host.reading_workers[source].join(5)
         following = self.host.source_document(source)['translation']
@@ -296,7 +306,7 @@ class Stage4PreparationTests(unittest.TestCase):
         backup = self.host.reading_versions.recover(source, 1)
         self.assertIn('按约定的别名地址', backup['chunks'][0]['record']['translation'])
         self.host.switch_reading_version(source, 1)
-        self.assertEqual(revised, self.host.source_document(source)['translation'])
+        self.assertEqual(replanned, self.host.source_document(source)['translation'])
 
     def test_first_entry_creates_complete_candidate_without_selecting_plan(self):
         self.host.close()
@@ -831,7 +841,7 @@ class Stage4NavigationTests(unittest.TestCase):
         self.assertEqual("plan-001", reopened["current"]["planId"])
         self.assertEqual("chunk-002", reopened["current"]["chunkId"])
         self.assertEqual(old_record, (self.workspace / "sources/fixture-paper/reading/plans/plan-001/records/chunk-001.json").read_bytes())
-        self.assertEqual(3, candidate_runtime.calls.count("translate"))
+        self.assertNotIn('translate', candidate_runtime.calls)
         stale_revision = old["readingRevision"]
         self.host.continue_cached({"receipt": self.receipt(), "requestId": uuid.uuid4().hex})
         with self.assertRaises(WorkspaceError):
@@ -884,10 +894,10 @@ class Stage4NavigationTests(unittest.TestCase):
                 self.entered = threading.Event()
                 self.release = threading.Event()
 
-            def translate(self, **kwargs):
+            def plan(self, **kwargs):
                 self.entered.set()
                 self.release.wait(3)
-                return super().translate(**kwargs)
+                return super().plan(**kwargs)
 
         runtime = BlockingPlanRuntime(self.rebuild_draft())
         self.host.reading_app.runtime = runtime
@@ -901,8 +911,8 @@ class Stage4NavigationTests(unittest.TestCase):
         self.assertEqual(before["current"]["chunkId"], after["current"]["chunkId"])
         self.assertEqual(before["current"]["planId"], after["current"]["planId"])
         self.assertEqual("cancelled", after["preparations"]["fixture-paper"]["status"])
-        candidate = self.workspace / "sources/fixture-paper/reading/plans/plan-002/records/chunk-001.json"
-        self.assertIsNone(json.loads(candidate.read_text(encoding="utf-8"))["translation"])
+        candidate = self.workspace / 'sources/fixture-paper/reading/plans/plan-002'
+        self.assertFalse(candidate.exists())
 
     def test_explicit_candidate_glossary_revision_retranslates_affected_only(self):
         runtime = PlanningRuntime(self.rebuild_draft())

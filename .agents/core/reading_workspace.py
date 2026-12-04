@@ -1205,7 +1205,8 @@ class WorkspaceCore:
 
     @staticmethod
     def _plan_translation(state, root, source_id, plan_id, bundle, bundle_version, *, reading_version=None, source=None):
-        from .reading_versions import plan_reading_version, translation_path, version_bundle, version_reading_directory
+        from .reading_versions import (certified_translation_path, plan_reading_version, translation_path,
+                                       version_bundle, version_reading_directory)
         from .source_translation import SourceTranslation
 
         owner = plan_reading_version(root, state, source_id, plan_id)
@@ -1217,16 +1218,20 @@ class WorkspaceCore:
         if bundle_version is None:
             from .source_provenance import bundle_fingerprint
             bundle_version = bundle_fingerprint(bundle)
-        if version_bundle(root, state, source_id, reading_version)[1] != bundle_version:
-            return None, None  # An old Plan may retain its own archived Bundle.
         path = translation_path(root, state, source_id, reading_version, plan_id)
-        if not path.is_file():
+        archived = version_bundle(root, state, source_id, reading_version)[1] != bundle_version
+        if archived or not path.is_file():
             prep = version_reading_directory(root, state, source_id, reading_version) / 'preparation.json'
             run = _read_document(prep) if prep.is_file() else {}
-            if not (run.get('segment_authority') or run.get('mapped_translation')):
+            if archived:
+                path = certified_translation_path(root, run, plan_id, reading_version) or path
+            elif not (run.get('segment_authority') or run.get('mapped_translation')):
                 return None, None
         document = SourceTranslation(root, bundle, source_id, bundle_version, reading_version, source=source, path=path)
-        return document, document.load()
+        asset = document.load()
+        if archived and not asset and not run.get('ready_plans', {}).get(plan_id, {}).get('segment_authority'):
+            return None, None
+        return document, asset
 
     def preparation_chunk(self, *, source_id: str, plan_id: str, chunk_id: str, bundle_version=None,
                           reading_version=None) -> dict:
@@ -1255,6 +1260,7 @@ class WorkspaceCore:
         direct = not _needs_translation(metadata, chunk)
         return {**_chunk_presentation(bundle, root, source_id=source_id, plan_id=plan_id,
                     chunk=chunk, reading_record=record, total=total, source=document.source if document else None),
+                'translation_authority': document is not None,
                 'status': 'source_ready' if direct else 'presented' if record['translation'] else 'translation_required'}
 
     def preparation_status(self, *, source_id: str) -> dict:
@@ -1293,6 +1299,8 @@ class WorkspaceCore:
             raise WorkspaceError('translation_not_applicable', 'Chinese content does not need translation')
         # Preparation fills missing translations only; explicit retranslation is separate.
         if chunk['translation'] is None:
+            if chunk['translation_authority']:
+                raise WorkspaceError('reading_repair_invalid', 'Mapped translation must be revised through Segment preparation')
             path = self.workspace / 'sources' / source_id / 'reading/plans' / plan_id / 'records' / f'{chunk_id}.json'
             record = _read_reading_record(path, chunk_id)
             record['translation'] = translation.strip()

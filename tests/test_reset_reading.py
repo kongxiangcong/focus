@@ -189,6 +189,9 @@ class ResetReadingTests(unittest.TestCase):
         metadata = second / 'source.yaml'
         value = json.loads(metadata.read_text(encoding='utf-8'))
         metadata.write_text(json.dumps({**value, 'source_id': 'second-paper', 'identity': 'fixture:second'}), encoding='utf-8')
+        translation = second / 'reading/translations/1.json'
+        value = json.loads(translation.read_text(encoding='utf-8'))
+        translation.write_text(json.dumps({**value, 'sourceId': 'second-paper'}), encoding='utf-8')
         state_path = self.workspace / 'state.json'
         state = json.loads(state_path.read_text(encoding='utf-8'))
         state['sources']['second-paper'] = dict(state['sources'][source])
@@ -628,6 +631,12 @@ class ResetReadingTests(unittest.TestCase):
         runtime = DelayedPreparation(self.rebuild_draft())
         self.host.reading_app.runtime = runtime
         self.host.prepare_reading('fixture-paper', request_id='old-preparation', rebuild=True)
+        self.host.reading_workers['fixture-paper'].join(3)
+        candidate = self.host.snapshot()['preparations']['fixture-paper']
+        self.assertTrue(candidate['ready'], candidate)
+        self.host.revise_candidate_glossary('fixture-paper', {'planId': candidate['plan_id'],
+            'expectedGlossaryRevision': candidate['glossary_revision'], 'requestId': 'old-preparation-glossary',
+            'terms': [{'source': 'alias address', 'translation': '待修订的术语'}]})
         old_worker = self.host.reading_workers['fixture-paper']
         self.assertTrue(runtime.entered.wait(3))
         old_plan = self.host.snapshot()['preparations']['fixture-paper']['plan_id']
@@ -647,5 +656,8 @@ class ResetReadingTests(unittest.TestCase):
         ready = self.host.snapshot()
         self.assertNotIn(ready['current']['planId'], {'plan-001', old_plan})
         self.assertIn('已准备的译文', ready['current']['translation'])
+        saved = self.host.switch_reading_version('fixture-paper', 1)
+        self.assertNotIn('旧准备的译文', saved['current']['translation'])
+        self.host.switch_reading_version('fixture-paper', 2)
         with self.assertRaises(WorkspaceError):
             self.host.review_chunk('fixture-paper', old_plan, 'chunk-001')

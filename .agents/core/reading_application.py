@@ -363,10 +363,13 @@ class ReadingCore:
         with _LOCK:
             run = self._guard(*identity)
             if checkpoint is not None:
-                path = self._root(identity[0]) / "reading" / "translations" / f"{run['reading_version']}.batches"
+                path = self._document_batches(run)
                 _write_document(path / f"{progress['index']}.json", checkpoint)
             run["document_batch"] = {**progress, "last_progress_at": datetime.now(timezone.utc).isoformat()}
             self._write(identity[0], run)
+
+    def _document_batches(self, run):
+        return self._root(run['source_id']) / 'reading' / 'translations' / f"{run['reading_version']}.batches"
 
     def commit_document_translation(self, source_id, run_id, attempt, bundle, segments):
         with _LOCK:
@@ -376,7 +379,7 @@ class ReadingCore:
             if not asset:
                 target = self._source_translation(source_id, bundle, run['reading_version'], plan_id=run['plan_id'], candidate=True)
                 asset = target.save(segments, run_id=run_id)
-            drafts = translation.path.with_suffix(".batches")
+            drafts = self._document_batches(run)
             if drafts.is_dir():
                 shutil.rmtree(drafts)
             run.pop("document_batch", None)
@@ -1609,6 +1612,16 @@ class ReadingCore:
         bundle = run['bundle']
         document = self._source_translation(source_id, bundle, run['reading_version'], plan_id=run['plan_id'])
         asset = document.load()
+        if not asset:
+            if run['check'].get('document_revision') == 'invalid' or run.get('mapped_translation') or run.get('segment_authority'):
+                raise WorkspaceError('reading_translation_missing', '缺少同一阅读版本的全文译文。')
+            if self.source_language(source_id, reading_version=run['reading_version']) != 'zh':
+                # Older Runtime adapters deliver verified Chunk drafts. Import each draft as one
+                # coarse Segment because those adapters do not establish a finer correspondence.
+                segments = self._document_segments(source_id, run['plan_id'], document, keep_original=True)
+                document = self._source_translation(source_id, bundle, run['reading_version'],
+                                                    plan_id=run['plan_id'], candidate=True)
+                asset = document.save(segments, run_id=run['run_id'])
         if asset:
             document.validate_segments(asset['segments'])
             if not run.get('segment_authority') and not self._records_match_document(source_id, run['plan_id'], document, asset):
@@ -1616,8 +1629,6 @@ class ReadingCore:
             if not run.get('segment_authority'):
                 run['segment_authority'] = True
                 run['check'] = self._versioned_check(run, run['check'])
-        elif run['check']['document_revision'] == 'invalid' or run.get('mapped_translation'):
-            raise WorkspaceError('reading_translation_missing', '缺少同一阅读版本的全文译文。')
         root = self._root(source_id)
         provenance = root / 'reading' / 'plans' / run['plan_id'] / 'provenance.json'
         if not provenance.is_file():
@@ -1766,7 +1777,7 @@ class ReadingApplication:
                             run["context"], glossary, run["method"], run["runtime"], segments,
                             document.source.markdown, [[s["id"] for s in batch] for batch in batches]])
         for index, batch in enumerate(batches, 1):
-            path = document.path.with_suffix(".batches") / f"{index}.json"
+            path = self.core._document_batches(run) / f"{index}.json"
             if path.is_file():
                 try:
                     saved = _read_document(path)
@@ -1877,11 +1888,11 @@ class ReadingApplication:
 
     def _repair_translations(self, run, prepared, glossary, notify):
         identity = (run['source_id'], run['run_id'], run['attempt'], run['bundle'])
-        for index, original in enumerate(prepared):
-            chunk_id = original['chunk_id']
+        for index in range(len(prepared)):
+            chunk = prepared[index]
+            chunk_id = chunk['chunk_id']
             if chunk_id not in run['check']['blocking']:
                 continue
-            chunk = prepared[index]
             neighbors = [other for other in prepared[max(0, index - 1):index + 2] if other['chunk_id'] != chunk_id]
             while dispatch := self.core.reserve_repair(identity, chunk_id):
                 notify()

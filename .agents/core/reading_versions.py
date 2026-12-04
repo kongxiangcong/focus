@@ -1,6 +1,7 @@
 """Reading Version selection, committed backup recovery, and browsing bookmarks."""
 from contextlib import closing
 import hashlib
+import re
 import shutil
 import sqlite3
 import uuid
@@ -96,9 +97,19 @@ def translation_path(root, state, source_id, reading_version, plan_id=None, *, c
             return staged
     if selected:
         active = directory / f'{reading_version}-{selected}.json'
-        if active.is_file() or run.get('ready_plans', {}).get(selected, {}).get('translation_asset') == active.name:
+        certified = certified_translation_path(root, run, selected, reading_version)
+        if certified is not None:
+            return certified
+        if active.is_file():
             return active
     return directory / f'{reading_version}.json'
+
+
+def certified_translation_path(root, run, plan_id, reading_version):
+    stored = run.get('ready_plans', {}).get(plan_id, {}).get('translation_asset')
+    if isinstance(stored, str) and re.fullmatch(rf'{reading_version}(?:-[A-Za-z0-9_-]+)?\.json', stored):
+        return root / 'reading' / 'translations' / stored
+    return None
 
 
 def _asset_hashes(root):
