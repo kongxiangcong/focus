@@ -6,6 +6,7 @@ import shutil
 import unittest
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 from core import BlogApplication
 from core.article_blog import (
@@ -48,9 +49,9 @@ class HtmlRuntime(FIXTURE.ReadingRuntime):
         self.math = math
         self.emphasis = emphasis
 
-    def write_artifact(self, *, artifact, bundle, candidate, method_dir, network):
+    def write_artifact(self, *, artifact, bundle, candidate, network):
         result = super().write_artifact(
-            artifact=artifact, bundle=bundle, candidate=candidate, method_dir=method_dir, network=network
+            artifact=artifact, bundle=bundle, candidate=candidate, network=network
         )
         files = dict(result["files"])
         if self.emphasis:
@@ -110,31 +111,8 @@ class BlogHtmlTests(unittest.TestCase):
         )
         return source_root, bundle
 
-    def _app(self, runtime, *, method_dir=None):
-        return BlogApplication(
-            self.workspace, runtime=runtime, writer_id="writer-a", method_dir=method_dir
-        )
-
-    def _broken_method_dir(self) -> Path:
-        """A method pack whose renderer fails, so only rendering is broken."""
-        real = ROOT / "methods" / "article-blog" / "scripts" / "article2blog.py"
-        target = self.root / "broken-method"
-        (target / "scripts").mkdir(parents=True)
-        (target / "scripts" / "article2blog.py").write_text(
-            "\n".join(
-                [
-                    "from pathlib import Path",
-                    f"__file__ = {str(real)!r}",
-                    "exec(compile(Path(__file__).read_text(encoding='utf-8'), __file__, 'exec'))",
-                    "def _render(blog_dir, *, embed_images=True, bundle=None):",
-                    "    raise RuntimeError('renderer exploded')",
-                ]
-            ),
-            encoding="utf-8",
-        )
-        return target
-
-    # ------------------------------------------------------- one self-contained file
+    def _app(self, runtime):
+        return BlogApplication(self.workspace, runtime=runtime, writer_id="writer-a")
 
     def test_generated_html_is_self_contained_with_one_page(self):
         app = self._app(HtmlRuntime(math=True))
@@ -204,8 +182,9 @@ class BlogHtmlTests(unittest.TestCase):
             for name in ("blog.md", "index.html", "metadata.json")
         }
 
-        broken = self._app(HtmlRuntime(), method_dir=self._broken_method_dir())
-        failed = broken.regenerate("Fixture-paper", artifact="html", request_id="req-2", authorized_by="manual_trigger")
+        app.runtime.calls.clear()
+        with patch("core.blog_renderer.render_html", side_effect=RuntimeError("renderer exploded")):
+            failed = app.regenerate("Fixture-paper", artifact="html", request_id="req-2", authorized_by="manual_trigger")
 
         self.assertEqual("failed", failed["outcome"]["status"])
         self.assertEqual("blog_render_failed", failed["outcome"]["error_id"])
@@ -216,7 +195,7 @@ class BlogHtmlTests(unittest.TestCase):
         metadata = json.loads((blog / "metadata.json").read_text(encoding="utf-8"))
         self.assertEqual(STATUS_FAILED, metadata["artifacts"]["html"]["status"])
         self.assertEqual(STATUS_COMPLETED, metadata["artifacts"]["reading_blog"]["status"])
-        self.assertEqual([], broken.runtime.calls)
+        self.assertEqual([], app.runtime.calls)
 
         retried = app.regenerate("Fixture-paper", artifact="html", request_id="req-3", authorized_by="manual_trigger")
         self.assertEqual("completed", retried["outcome"]["status"])
@@ -226,6 +205,36 @@ class BlogHtmlTests(unittest.TestCase):
         for name in ("blog.md",):
             self.assertEqual(before[name], (blog / name).read_bytes())
         self.assertNotIn("html", app.runtime.calls)
+
+    def test_mentioning_the_math_attribute_as_prose_does_not_require_katex(self):
+        runtime = HtmlRuntime()
+        runtime.reading_body += "\n\n行内代码 `<span data-tex=x>` 展示模板语法。\n"
+        result = self._app(runtime).generate("Fixture-paper", request_id="template", authorized_by="manual_trigger")
+        self.assertEqual("completed", result["html"]["status"], result["html"])
+        html = (self.source_root / "blog/index.html").read_text(encoding="utf-8")
+        self.assertIn("&lt;span data-tex=x&gt;", html)
+        self.assertFalse("katex.render" in html, "A literal HTML example must stay as code")
+
+    def test_renderer_output_must_pass_validation_before_replacing_published_html(self):
+        app = self._app(HtmlRuntime())
+        app.generate("Fixture-paper", request_id="req-1", authorized_by="manual_trigger")
+        published = self.source_root / "blog" / "index.html"
+        before = published.read_bytes()
+
+        def render_linked_image(candidate):
+            html = before.decode()
+            (candidate / "index.html").write_text(
+                html.replace("<main", '<img src="https://cdn.example.test/figure.png"><main'),
+                encoding="utf-8",
+            )
+            return {"ok": True}
+
+        with patch("core.blog_renderer.render_html", side_effect=render_linked_image):
+            failed = app.regenerate("Fixture-paper", artifact="html", request_id="req-2", authorized_by="manual_trigger")
+
+        self.assertEqual("blog_candidate_invalid", failed["outcome"]["error_id"])
+        self.assertIn("not self-contained", failed["outcome"]["message"])
+        self.assertEqual(before, published.read_bytes())
 
     def test_regenerating_an_article_follows_with_a_re_render(self):
         app = self._app(HtmlRuntime())
@@ -251,7 +260,8 @@ if __name__ == "__main__":
 
 class BlogHtmlValidatorTests(unittest.TestCase):
     @staticmethod
-    def document(body="<p>Reading</p>", extra="", active="true"):
+    def document(body="", extra="", active="true"):
+        body += '<p>' + ('Reading Blog. ' * 100) + '</p>'
         return ('<!doctype html><html><head>' + extra + '</head><body>'
                 '<section id="panel-0" data-kind="reading_blog" data-active="' + active + '">' + body + '</section></body></html>')
 

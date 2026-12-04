@@ -48,3 +48,16 @@ it("groups records by exact chunk or current-bundle line overlap, using the last
   expect(groupLocated([{ ...h, deleted: true }, { ...h, sourceUpdated: true }], [], groups).size).toBe(0);
   expect(groupLocated([h], [], [{ id: "stale", chunk: chunk({ bundleVersion: "old" }) }]).size).toBe(0);
 });
+
+it("finds a retained translated sentence in the smaller rebuilt chunk", () => {
+  const sentence: ReadingHighlight = { ...highlight(0, 2, "原句"), layer: "translation" };
+  const groups = [
+    { id: "largest", chunk: chunk({ planId: "new", chunkId: "largest", sourceLines: [1, 3], translation: "前一段" }) },
+    { id: "quoted", chunk: chunk({ planId: "new", chunkId: "quoted", sourceLines: [4, 4], translation: "新前缀**原句**" }) },
+  ];
+  const projected = groupLocated([sentence], [{ ...note(), sentence }],
+    [...groups, { id: "old-receipt", chunk: chunk({ translation: "原句" }) }], "new");
+  expect([...projected.keys()]).toEqual(["quoted"]);
+  expect(buildMarks("新前缀原句", projected.get("quoted")!, "translation").marks)
+    .toMatchObject([{ start: 3, end: 5, highlight: { highlightId: "h1" }, note: { noteId: "n1" } }]);
+});

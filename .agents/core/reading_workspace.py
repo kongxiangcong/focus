@@ -466,8 +466,11 @@ def _validate_note(note: Any) -> bool:
     )
 
 
-def _read_reading_record(path: Path, chunk_id: str) -> dict[str, Any]:
+def _read_reading_record(path: Path, chunk_id: str, *, use_translation=True) -> dict[str, Any]:
     value = _read_document(path)
+    if not use_translation:
+        value = {**value, 'translation': None}
+        value.pop('translation_meta', None)
     if (
         (set(value) - {"translation_meta"}) != READING_RECORD_KEYS
         or value.get("chunk_id") != chunk_id
@@ -584,9 +587,33 @@ def _chunk_presentation(
         "block_ids": source.chunk_block_ids(start, end),
         "source_text": source_text,
         "translation": reading_record["translation"],
+        **({'translation_projection': reading_record['translation_projection']}
+           if 'translation_projection' in reading_record else {}),
         "images": _bound_image_presentations(bundle, selected_lines, images),
         "relevant_glossary": glossary,
     }
+
+
+def _effective_reading_record(root, chunk, metadata, document=None, asset=None):
+    key = chunk['chunk_id']
+    record = _read_reading_record(root / 'records' / f'{key}.json', key, use_translation=document is None)
+    direct = not _needs_translation(metadata, chunk)
+    if document is not None:
+        if asset and not direct:
+            first, last = document.interval(chunk['source_lines'])
+            projection = document.project(asset['segments'], first, last)
+            if projection is not None:
+                rendered, offsets = projection
+                return {**record, 'translation': rendered, 'translation_projection': {
+                    'readingVersion': document.reading_version,
+                    'segments': [{'id': segment['id'], 'start': offsets[segment['id']],
+                                  'end': offsets[segment['id']] + len(segment['text']),
+                                  **({'revised': True} if segment.get('revised') else {})}
+                                 for segment in document.overlapping_segments(asset['segments'], first, last)]}}
+        return {**record, 'translation': None}
+    if direct and record['translation'] is not None:
+        raise WorkspaceError('reading_record_invalid', 'Chinese source translation must remain null')
+    return record
 
 
 class WorkspaceCore:
@@ -1007,12 +1034,11 @@ class WorkspaceCore:
                 return self.get_reading_state()
             raise
         source_root = self.workspace / "sources" / source_id
-        bundle, _ = version_bundle(source_root, cursor_state, source_id)
+        bundle, bundle_version = version_bundle(source_root, cursor_state, source_id)
         metadata = _validate_parser_bundle(bundle)
-        reading_record = _read_reading_record(plan_root / "records" / f"{chunk_id}.json", chunk_id)
+        document, asset = self._plan_translation(cursor_state, source_root, source_id, plan_id, bundle, bundle_version)
+        reading_record = _effective_reading_record(plan_root, chunks[index], metadata, document, asset)
         direct_chinese = not _needs_translation(metadata, chunks[index])
-        if direct_chinese and reading_record["translation"] is not None:
-            raise WorkspaceError("reading_record_invalid", "Chinese source translation must remain null")
         presentation = _chunk_presentation(
             bundle,
             plan_root,
@@ -1044,18 +1070,19 @@ class WorkspaceCore:
         state = self.get_reading_state()
         source_id, plan_id = state["source_id"], state["plan_id"]
         source_root = self.workspace / "sources" / source_id
-        bundle, _ = version_bundle(source_root, _read_document(self.workspace / "state.json"), source_id)
+        cursor_state = _read_document(self.workspace / 'state.json')
+        bundle, bundle_version = version_bundle(source_root, cursor_state, source_id)
         metadata = _validate_parser_bundle(bundle)
         root = source_root / "reading" / "plans" / plan_id
         chunks = _read_chunk_records(root / "chunks.jsonl")
         source = SourceBlocks(bundle)
+        document, asset = self._plan_translation(cursor_state, source_root, source_id, plan_id, bundle,
+                                                 bundle_version, source=source)
         history = []
         current = None
         for chunk in chunks:
             direct = not _needs_translation(metadata, chunk)
-            record = _read_reading_record(root / "records" / f'{chunk["chunk_id"]}.json', chunk["chunk_id"])
-            if direct and record["translation"] is not None:
-                raise WorkspaceError("reading_record_invalid", "Chinese source translation must remain null")
+            record = _effective_reading_record(root, chunk, metadata, document, asset)
             item = _chunk_presentation(bundle, root, source_id=source_id, plan_id=plan_id,
                                        chunk=chunk, reading_record=record, total=len(chunks), source=source)
             item["status"] = "source_ready" if direct else "presented" if record["translation"] else "translation_required"
@@ -1133,7 +1160,7 @@ class WorkspaceCore:
         chunks = _read_chunk_records(plan_root / "chunks.jsonl")
         if chunk_id not in {chunk["chunk_id"] for chunk in chunks}:
             raise WorkspaceError("reading_chunk_missing", f"Reading Chunk does not exist: {chunk_id}")
-        record = _read_reading_record(plan_root / "records" / f"{chunk_id}.json", chunk_id)
+        record = _read_reading_record(plan_root / "records" / f"{chunk_id}.json", chunk_id, use_translation=False)
         notes = [note for note in record["notes"] if kinds is None or note["kind"] in kinds]
         if limit is not None:
             notes = notes[-limit:]
@@ -1180,7 +1207,38 @@ class WorkspaceCore:
             "term": {"source": source, "translation": translation},
         }
 
-    def preparation_chunk(self, *, source_id: str, plan_id: str, chunk_id: str, bundle_version=None) -> dict:
+    @staticmethod
+    def _plan_translation(state, root, source_id, plan_id, bundle, bundle_version, *, reading_version=None, source=None):
+        from .reading_versions import (certified_translation_path, plan_reading_version, translation_path,
+                                       version_bundle, version_reading_directory)
+        from .source_translation import SourceTranslation
+
+        owner = plan_reading_version(root, state, source_id, plan_id)
+        if reading_version is not None and owner is not None and owner != reading_version:
+            raise WorkspaceError('reading_version_invalid', 'Reading Plan belongs to a different Reading Version')
+        reading_version = reading_version if reading_version is not None else owner
+        if reading_version is None:
+            return None, None
+        if bundle_version is None:
+            from .source_provenance import bundle_fingerprint
+            bundle_version = bundle_fingerprint(bundle)
+        path = translation_path(root, state, source_id, reading_version, plan_id)
+        archived = version_bundle(root, state, source_id, reading_version)[1] != bundle_version
+        if archived or not path.is_file():
+            prep = version_reading_directory(root, state, source_id, reading_version) / 'preparation.json'
+            run = _read_document(prep) if prep.is_file() else {}
+            if archived:
+                path = certified_translation_path(root, run, plan_id, reading_version) or path
+            elif not (run.get('segment_authority') or run.get('mapped_translation')):
+                return None, None
+        document = SourceTranslation(root, bundle, source_id, bundle_version, reading_version, source=source, path=path)
+        asset = document.load()
+        if archived and not asset and not run.get('ready_plans', {}).get(plan_id, {}).get('segment_authority'):
+            return None, None
+        return document, asset
+
+    def preparation_chunk(self, *, source_id: str, plan_id: str, chunk_id: str, bundle_version=None,
+                          reading_version=None) -> dict:
         """Read any planned chunk without selecting/starting/advancing reading."""
         from .source_library import SourceLibrary
         SourceLibrary(self.workspace).get(source_id)
@@ -1195,33 +1253,41 @@ class WorkspaceCore:
         chunk = next((c for c in chunks if c['chunk_id'] == chunk_id), None)
         if chunk is None:
             raise WorkspaceError('reading_chunk_missing', 'Chunk does not exist in this Plan')
-        record = _read_reading_record(root / 'records' / f'{chunk_id}.json', chunk_id)
+        state = _read_document(self.workspace / 'state.json')
+        document, asset = self._plan_translation(state, source_root, source_id, plan_id, bundle, bundle_version,
+                                                 reading_version=reading_version)
+        return self._preparation_chunk(bundle, root, source_id, plan_id, chunk, len(chunks), metadata, document, asset)
+
+    @staticmethod
+    def _preparation_chunk(bundle, root, source_id, plan_id, chunk, total, metadata, document, asset):
+        record = _effective_reading_record(root, chunk, metadata, document, asset)
         direct = not _needs_translation(metadata, chunk)
-        if direct and record['translation'] is not None:
-            raise WorkspaceError('reading_record_invalid', 'Chinese source translation must remain null')
         return {**_chunk_presentation(bundle, root, source_id=source_id, plan_id=plan_id,
-                    chunk=chunk, reading_record=record, total=len(chunks)),
+                    chunk=chunk, reading_record=record, total=total, source=document.source if document else None),
+                'translation_authority': document is not None,
                 'status': 'source_ready' if direct else 'presented' if record['translation'] else 'translation_required'}
 
     def preparation_status(self, *, source_id: str) -> dict:
         """Derived readiness, never a second reading cursor or mutable progress counter."""
         from .source_library import SourceLibrary
         SourceLibrary(self.workspace).get(source_id)
-        selected = _read_document(self.workspace / 'state.json')['sources'].get(source_id, {})
+        from .reading_versions import version_bundle
+
+        state = _read_document(self.workspace / 'state.json')
+        selected = state['sources'].get(source_id, {})
         plan_id = selected.get('current_plan_id')
         if not plan_id:
             return {'source_id': source_id, 'plan_id': None, 'ready': False,
                     'completed': 0, 'total': 0, 'pending': []}
         root = self.workspace / 'sources' / source_id / 'reading/plans' / _identifier(plan_id, 'plan_id')
         chunks = _read_chunk_records(root / 'chunks.jsonl')
-        metadata = _validate_parser_bundle(root.parents[2] / 'parser-bundle')
+        bundle, version = version_bundle(root.parents[2], state, source_id)
+        metadata = _validate_parser_bundle(bundle)
+        document, asset = self._plan_translation(state, root.parents[2], source_id, plan_id, bundle, version)
         pending = []
         for chunk in chunks:
-            record = _read_reading_record(root / 'records' / f"{chunk['chunk_id']}.json", chunk['chunk_id'])
-            if not _needs_translation(metadata, chunk):
-                if record['translation'] is not None:
-                    raise WorkspaceError('reading_record_invalid', 'Chinese source translation must remain null')
-            elif not record['translation']:
+            record = _effective_reading_record(root, chunk, metadata, document, asset)
+            if _needs_translation(metadata, chunk) and not record['translation']:
                 pending.append(chunk['chunk_id'])
         return {'source_id': source_id, 'plan_id': plan_id, 'ready': not pending,
                 'completed': len(chunks) - len(pending), 'total': len(chunks), 'pending': pending}
@@ -1237,6 +1303,8 @@ class WorkspaceCore:
             raise WorkspaceError('translation_not_applicable', 'Chinese content does not need translation')
         # Preparation fills missing translations only; explicit retranslation is separate.
         if chunk['translation'] is None:
+            if chunk['translation_authority']:
+                raise WorkspaceError('reading_repair_invalid', 'Mapped translation must be revised through Segment preparation')
             path = self.workspace / 'sources' / source_id / 'reading/plans' / plan_id / 'records' / f'{chunk_id}.json'
             record = _read_reading_record(path, chunk_id)
             record['translation'] = translation.strip()
@@ -1248,12 +1316,19 @@ class WorkspaceCore:
     ) -> dict[str, Any]:
         if not isinstance(translation, str) or not translation.strip():
             raise WorkspaceError("translation_invalid", "Translation is empty or invalid")
-        _, _, _, source_id, plan_id, chunk_id, plan_root, chunks, index = self._current_chunk_context()
+        _, state, _, source_id, plan_id, chunk_id, plan_root, chunks, index = self._current_chunk_context()
         if plan_id != expected_plan_id or chunk_id != expected_chunk_id:
             return self._cursor_changed()
-        metadata = _validate_parser_bundle(self.workspace / "sources" / source_id / "parser-bundle")
+        from .reading_versions import version_bundle
+
+        source_root = self.workspace / 'sources' / source_id
+        bundle, bundle_version = version_bundle(source_root, state, source_id)
+        metadata = _validate_parser_bundle(bundle)
         if not _needs_translation(metadata, chunks[index]):
             raise WorkspaceError("translation_not_applicable", "Chinese source text is displayed directly")
+        document, _ = self._plan_translation(state, source_root, source_id, plan_id, bundle, bundle_version)
+        if document is not None:
+            raise WorkspaceError('reading_repair_invalid', 'Mapped translation must be revised through Segment preparation')
         record_path = plan_root / "records" / f"{chunk_id}.json"
         record = _read_reading_record(record_path, chunk_id)
         record["translation"] = translation
@@ -1575,7 +1650,7 @@ class WorkspaceCore:
             for plan_root in sorted(plans_root.glob("plan-*")):
                 for chunk in _read_chunk_records(plan_root / "chunks.jsonl"):
                     record = _read_reading_record(
-                        plan_root / "records" / f'{chunk["chunk_id"]}.json', chunk["chunk_id"]
+                        plan_root / "records" / f'{chunk["chunk_id"]}.json', chunk["chunk_id"], use_translation=False
                     )
                     for note in record["notes"]:
                         if "anchor" in note and note["anchor"].get("source_lines") is not None:

@@ -112,7 +112,7 @@ class WorkspaceBindingTests(unittest.TestCase):
             app.host.library_manage('create-topic', title='preserved topic')
             app.close()
             project = root / '移动 project'
-            for directory in ('host', '.agents/core', 'methods', 'ui/apps/standalone/dist'):
+            for directory in ('host', '.agents/core', 'ui/apps/standalone/dist'):
                 shutil.copytree(repo / directory, project / directory, ignore=shutil.ignore_patterns('__pycache__'))
             other_cwd = root / 'outside'
             other_cwd.mkdir()

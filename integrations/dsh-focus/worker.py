@@ -119,9 +119,8 @@ class Worker:
     SOURCE_ID = SOURCE_ID
 
     def __init__(self, focus_root: Path, workspace: Path) -> None:
-        sys.path.insert(0, str(focus_root / ".agents"))
+        sys.path[:0] = [str(focus_root / ".agents"), str(focus_root)]
         from core import BlogApplication
-        self.focus_root = focus_root
         self.workspace = workspace
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.runtime = ControlledRuntime()
@@ -141,15 +140,13 @@ class Worker:
         if source_id != self.SOURCE_ID:
             raise ValueError("unknown public fixture")
         bundle = self.workspace / "sources" / source_id / "parser-bundle"
-        method_root = self.focus_root / "methods" / "article-blog"
+        from host.blog_runtime import reading_blog_instructions
+
         return {
             "sourceId": source_id,
             "bundle": (bundle / "content.md").read_text(encoding="utf-8"),
             "images": sorted(path.name for path in (bundle / "images").iterdir() if path.is_file()),
-            "method": "\n\n".join([
-                (method_root / "SKILL.md").read_text(encoding="utf-8"),
-                (method_root / "reference" / "reading-blog-method.md").read_text(encoding="utf-8"),
-            ]),
+            "method": reading_blog_instructions(),
         }
 
     def status(self, source_id: str):

@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import re
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 
+from host.blog_runtime import reading_blog_instructions
 from workspace_fixture import HostService
 
 
@@ -37,7 +42,7 @@ class DshFocusWorkerTests(unittest.TestCase):
             worker = DSH.Worker(ROOT, workspace)
             context = worker.live_context(DSH.SOURCE_ID)
             self.assertIn("# Fixture Paper", context["bundle"])
-            self.assertIn("article-blog", context["method"])
+            self.assertEqual(reading_blog_instructions(), context["method"])
             self.assertEqual(["image-001.png"], context["images"])
             blog = DSH.BLOG + "\n\n真实 DSH 候选标记。\n"
             worker.regenerate_live(
@@ -55,6 +60,27 @@ class DshFocusWorkerTests(unittest.TestCase):
                 "真实 DSH 候选标记",
                 (workspace / "sources" / DSH.SOURCE_ID / "blog" / "blog.md").read_text(encoding="utf-8"),
             )
+
+    def test_live_context_from_worker_script_uses_host_instructions_outside_checkout(self):
+        requests = [
+            {"id": 1, "method": "liveContext", "params": {"sourceId": DSH.SOURCE_ID}},
+            {"id": 2, "method": "shutdown"},
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.run(
+                [sys.executable, "-B", SPEC.origin, "--focus-root", str(ROOT),
+                 "--workspace", str(Path(temporary) / "workspace")],
+                cwd=temporary,
+                env={key: value for key, value in os.environ.items() if key != "PYTHONPATH"},
+                input="".join(json.dumps(request) + "\n" for request in requests),
+                capture_output=True, text=True, check=True, timeout=15,
+            )
+
+        context, stopped = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertTrue(context["ok"], context)
+        self.assertEqual({"sourceId", "bundle", "images", "method"}, set(context["value"]))
+        self.assertEqual(reading_blog_instructions(), context["value"]["method"])
+        self.assertEqual({"id": 2, "ok": True, "value": {"stopped": True}}, stopped)
 
     def test_controlled_candidate_is_identical_across_dsh_and_standalone_hosts(self):
         with tempfile.TemporaryDirectory() as temporary:

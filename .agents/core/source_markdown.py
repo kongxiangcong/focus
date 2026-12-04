@@ -12,6 +12,23 @@ _REFERENCE_DEFINITION = re.compile(r'^ {0,3}\[(?!\^)([^\]\n]+)\]:[ \t]*(?:\n[ \t
                                    r'(?:\n[ \t]+(?:"[^"\n]*"|\'[^\'\n]*\'|\([^()\n]*\))[ \t]*(?=\n|$))?', re.M)
 _IMAGE = re.compile(r'(?<!\\)!\[(?P<alt>[^\]\n]*)\]'
                     r'(?:(?P<target>\((?:[^()\n]|\([^()\n]*\))*\))|\[(?P<label>[^\]\n]*)\])?')
+_HTML_IMAGE = re.compile(r'<img\b[^>]*?\s+src\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))[^>]*>', re.I)
+MATH_RE = re.compile(
+    r'(?P<block>(?<!\\)\$\$[\s\S]+?(?<!\\)\$\$|(?<!\\)\\\[[\s\S]+?\\\])'
+    r'|(?P<inline>(?<![\\$])\$(?!\$)(?:\\[^\n]|[^\n$\\])+?\$(?!\$)|(?<!\\)\\\([\s\S]+?\\\))'
+)
+
+_SPACING_LINK = re.compile(
+    r'(?<!\\)!?\[[^\[\]\n]*\]'
+    r'''(?:\((?:[^()'"\\\n]|\\[^\n]|\([^()\\\n]*\)|"(?:[^"\\\n]|\\[^\n])*"|'(?:[^'\\\n]|\\[^\n])*')*\)'''
+    r'|\[[^\[\]\n]*\])?(?![\[(])'
+)
+_SPACING_HTML = re.compile(r'<!--.*?-->|<(?P<tag>[a-z][\w-]*)\b(?:[^\'">]|"[^"]*"|\'[^\']*\')*>'
+                           r'.*?</(?P=tag)\s*>', re.I | re.S)
+_SPACING_LITERAL = re.compile(r'==[^=\n]+==|(?:https?://|www\.)[^\s<>]+', re.I)
+_AMBIGUOUS_SPACING_MARKUP = re.compile(r'[\[\]<>\\$`|]|^(?: {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]| {4}|\t)', re.M)
+_HAN = r'[\u3400-\u9fff\U00020000-\U000323af]'
+_EXTRA_HAN_SPACES = re.compile(rf'(?<={_HAN}) {{2,}}(?={_HAN})')
 
 
 def source_lines(markdown):
@@ -35,6 +52,23 @@ def document_language(markdown):
     if han >= 12 and han * 12 >= letters:
         return 'mixed'
     return 'en'
+
+
+def image_targets(markdown):
+    """Source spans with the stable payload of a Markdown or HTML image."""
+    labels = {' '.join(match[1].casefold().split()): match[0].split(':', 1)[-1].strip()
+              for match in _REFERENCE_DEFINITION.finditer(markdown)}
+    for image in _IMAGE.finditer(markdown):
+        if image['target'] is not None:
+            yield *image.span('target'), image['target'][1:-1]
+        else:
+            label = image['label'] or image['alt']
+            target = labels.get(' '.join(label.casefold().split()))
+            if image['label'] is not None or target is not None:
+                yield image.start(), image.end(), target if target is not None else label
+    for image in _HTML_IMAGE.finditer(markdown):
+        group = next(index for index, part in enumerate(image.groups(), 1) if part is not None)
+        yield *image.span(group), image[group]
 
 
 def has_readable_text(markdown, start, end):
@@ -119,19 +153,54 @@ def protected_source_ranges(lines: list[str], *, strict: bool = True) -> list[tu
     return ranges
 
 
+_QUOTE_PREFIX = re.compile(r'^ {0,3}>[ \t]?')
+_INDENTED_CODE = re.compile(r'^ {0,3}\t|^ {4}')
+_THEMATIC_BREAK = re.compile(r'^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$')
+
+
+def _quoted_content(line, limit=None):
+    depth = 0
+    while depth != limit and (prefix := _QUOTE_PREFIX.match(line)):
+        depth += 1
+        line = line[prefix.end():]
+    return depth, line
+
+
 def _delimited_source_ranges(lines, *, strict):
     ranges = []
-    opening: tuple[str, int] | None = None
-    for number, line in enumerate(lines, 1):
+    opening = None
+    indent_start = indent_end = None
+    previous_depth = 0
+    starts_block = True
+    for number, raw in enumerate(lines, 1):
+        depth, line = _quoted_content(raw, opening[2] if opening is not None else None)
+        if opening is not None and opening[2] and opening[2] != depth:
+            ranges.append((opening[1], number - 1))
+            opening = None
+            starts_block = True
+        if indent_start is not None:
+            if depth == previous_depth and (not line.strip() or _INDENTED_CODE.match(line)):
+                if line.strip():
+                    indent_end = number
+                continue
+            ranges.append((indent_start, indent_end))
+            indent_start = indent_end = None
+            starts_block = True
         marker = line.strip()
         fence = _FENCE.match(line)
+        new_container = depth != previous_depth
+        previous_depth = depth
         if opening is None:
-            if fence:
-                opening = (fence[1], number)
-            elif marker in {"$$", "\\["}:
-                opening = (marker, number)
+            if fence and (fence[1][0] != "`" or "`" not in fence[2]):
+                opening = (fence[1], number, depth)
+            elif not depth and marker in {"$$", "\\["} and not _INDENTED_CODE.match(line):
+                opening = (marker, number, depth)
+            elif (starts_block or new_container) and marker and _INDENTED_CODE.match(line):
+                indent_start = indent_end = number
+            starts_block = (not marker or _ATX_HEADING.match(line) or _SETEXT_UNDERLINE.match(line)
+                            or _THEMATIC_BREAK.match(line))
         else:
-            token, start = opening
+            token, start, _ = opening
             if token[0] in {"`", "~"}:
                 closes = fence and fence[1].startswith(token) and not fence[2].strip()
             else:
@@ -139,11 +208,13 @@ def _delimited_source_ranges(lines, *, strict):
             if closes:
                 ranges.append((start, number))
                 opening = None
+                starts_block = True
+    if indent_start is not None:
+        ranges.append((indent_start, indent_end))
     if opening is not None:
-        if strict:
+        if strict and not opening[2]:
             raise WorkspaceError("reading_plan_invalid", "Source Markdown contains an unterminated protected block")
         ranges.append((opening[1], len(lines)))
-
     return ranges
 
 
@@ -155,6 +226,48 @@ def verbatim_ranges(markdown):
               for first, last in _delimited_source_ranges(lines, strict=False)]
     ranges.extend(match.span() for match in re.finditer(r'(?<!`)(`+)(?!`)[^\n]+?(?<!`)\1(?!`)', markdown))
     return ranges
+
+
+def translation_text_bounds(markdown):
+    """Trim outer prose padding while retaining the bytes of edge code blocks."""
+    start = len(markdown) - len(markdown.lstrip())
+    end = len(markdown.rstrip())
+    if start < end and (start or end < len(markdown)):
+        for first, last in verbatim_ranges(markdown):
+            if first < start < last:
+                start = first
+            if first < end < last:
+                end = last
+    return start, end
+
+
+def trim_translation(markdown):
+    start, end = translation_text_bounds(markdown)
+    return markdown[start:end]
+
+
+def normalize_translation_spacing(markdown):
+    """Delete repeated ASCII spaces between Han characters in plain translation prose."""
+    # A raw HTML block can extend past its closing tag to the next blank line.
+    if not _EXTRA_HAN_SPACES.search(markdown) or re.search(r'^ {0,3}<', markdown, re.M):
+        return markdown
+
+    ranges = verbatim_ranges(markdown)
+    for pattern in (MATH_RE, _REFERENCE_DEFINITION, _SPACING_LINK, _HTML_IMAGE, _SPACING_HTML, _SPACING_LITERAL):
+        ranges.extend(match.span() for match in pattern.finditer(markdown))
+    cursor = 0
+    pieces = []
+    for start, end in sorted(ranges) + [(len(markdown), len(markdown))]:
+        if end <= cursor:
+            continue
+        prose = markdown[cursor:max(start, cursor)]
+        # A residual delimiter or container can change how Markdown reads later lines.
+        # Leave this candidate intact when a plain-text span cannot be established.
+        if _AMBIGUOUS_SPACING_MARKUP.search(prose):
+            return markdown
+        pieces.extend((_EXTRA_HAN_SPACES.sub('', prose), markdown[max(start, cursor):end]))
+        cursor = end
+    return ''.join(pieces)
 
 
 class SourceHeading(NamedTuple):

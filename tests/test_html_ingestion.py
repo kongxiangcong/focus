@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import importlib.util
 import io
 import http.client
 import json
@@ -17,6 +16,7 @@ from unittest.mock import patch
 from PIL import Image
 from bs4 import BeautifulSoup
 from core import IngestionApplication, SourceLibrary, WorkspaceError
+from core.blog_renderer import prepare_registered
 from core.html_article import LocalHTMLParser
 from core.reading_workspace import _validate_parser_bundle
 from core.source_ir import IRSerializer, load_source_ir
@@ -131,12 +131,8 @@ class HTMLIngestionTests(unittest.TestCase):
 
     def test_html_blog_preparation_keeps_source_kind_and_assets(self):
         result = self.ingest(self.app())
-        path = Path(__file__).resolve().parents[1] / "methods/article-blog/scripts/article2blog.py"
-        spec = importlib.util.spec_from_file_location("html_blog_test", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
         candidate = self.root / "blog"
-        prepared = module._prepare_registered(self.workspace, result["source_id"], candidate)
+        prepared = prepare_registered(self.workspace, result["source_id"], candidate)
         self.assertEqual("article_html", prepared["metadata"]["source_kind"])
         self.assertTrue((candidate / "assets/image-001.png").is_file())
         self.assertFalse((candidate / "source.html").exists())

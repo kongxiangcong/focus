@@ -46,6 +46,7 @@ export interface ReaderChunk {
   blockIds?: readonly string[];
   sourceMarkdown: string;
   translation: string | null;
+  translationProjection?: { readingVersion: number; segments: readonly (MarkdownTextRange & { id: string; revised?: boolean })[] };
   images: readonly ReaderImage[];
   relevantGlossary: readonly GlossaryTerm[];
   presentationStatus: ChunkPresentationStatus;
@@ -131,7 +132,8 @@ interface TranslatedTextSelection extends SelectedTextScope {
 }
 export type SourceTextSelectionInput = OriginalTextSelection | TranslatedTextSelection;
 export type SourceTextSelection = { chunkIds: readonly string[] } & (
-  OriginalTextSelection | (TranslatedTextSelection & {
+  OriginalTextSelection | (Omit<TranslatedTextSelection, "ranges"> & {
+    ranges: readonly (MarkdownTextRange & { segmentId: string; quote?: string })[];
     chunkRanges: readonly { chunkId: string; ranges: readonly MarkdownTextRange[] }[];
   })
 );
@@ -291,7 +293,26 @@ export interface ReadingWindow {
   noteOperation?: SourceNoteOperation | null;
 }
 
+export interface ReadingPreparationDiagnostic {
+  stage: string;
+  source_id: string;
+  bundle: string;
+  reading_version: number;
+  chunk_id?: string | null;
+  segment_id?: string | null;
+  source_lines?: readonly [number, number] | null;
+  category: string;
+  severity: "blocking" | "advisory" | "source_issues";
+  attempts: number;
+  remaining?: number;
+  disposition: string;
+  message: string;
+}
+
 export interface ReadingPreparation {
+  reading_version?: number;
+  diagnostics?: readonly ReadingPreparationDiagnostic[];
+  resumable?: boolean | null;
   document_batch?: {
     index: number;
     total: number;
@@ -473,7 +494,7 @@ export interface ProcessingBatch {
     itemId: string; fileName: string; sourceId: string | null;
     status: "queued" | "processing" | "completed" | "failed" | "cancelled" | "partial" | "deleted";
     ingestionStatus: string; blog: BlogStatus | null;
-    error: { error_id: string; message: string } | null;
+    error: { error_id: string; message: string; diagnostics?: readonly ReadingPreparationDiagnostic[] } | null;
     remoteReference?: boolean;
     parserBackend?: "local-mineru" | "cloud";
     selectionReason?: string;

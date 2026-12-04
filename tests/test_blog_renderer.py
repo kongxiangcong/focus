@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-import contextlib
-import importlib.util
-import io
 import json
-import os
 import shutil
 import subprocess
 import unittest
@@ -23,21 +19,11 @@ from core import (
     validate_blog_metadata,
 )
 from core.article_blog import STATUS_COMPLETED, STATUS_FAILED, STATUS_PENDING
+from core.blog_renderer import BlogError, prepare_registered, render_html
 
 
 ROOT = Path(__file__).resolve().parents[1]
-METHODS = ROOT / "methods" / "article-blog"
 
-
-def load_module(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    assert spec and spec.loader
-    spec.loader.exec_module(module)
-    return module
-
-
-ARTICLE2BLOG = load_module("focus_article2blog", METHODS / "scripts" / "article2blog.py")
 
 def png_bytes(payload: bytes = b"figure") -> bytes:
     def chunk(kind: bytes, body: bytes) -> bytes:
@@ -89,9 +75,13 @@ EVIDENCE_BODY = "\n".join(
 )
 
 
-class ArticleBlogMethodPackTests(unittest.TestCase):
+class BlogRendererTests(unittest.TestCase):
     def test_reading_emphasis_preserves_literal_regions(self):
-        render = lambda text: ARTICLE2BLOG._markdown_to_html(text, lambda src: src)
+        def render(text):
+            (self.root / "blog.md").write_text(text, encoding="utf-8")
+            render_html(self.root)
+            return (self.root / "index.html").read_text(encoding="utf-8")
+
         output = render('# 主标题\n\n## 机制\n\n### 输入\n\n**术语**：==带条件的结论==。\n\n'
                         '- **模块**：==减少搬运==\n\n'
                         '| 对象 | 作用 |\n|---|---|\n| **缓存** | ==减少访问== |\n\n'
@@ -121,18 +111,6 @@ class ArticleBlogMethodPackTests(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.root)
-
-    def test_roman_source_headings_produce_clickable_arabic_section_links(self):
-        bundle = self.root / 'roman-bundle'
-        bundle.mkdir()
-        (bundle / 'content.md').write_text('## IV. ARCHITECTURE\nSource evidence.\n', encoding='utf-8')
-        anchors = ARTICLE2BLOG._bundle_anchors(bundle)
-        used = []
-        linked = ARTICLE2BLOG._link_bundle_mentions('<p>第 4 节给出设计。</p>', anchors, used)
-        self.assertIn('href="#bundle-section-4"', linked)
-        evidence = ARTICLE2BLOG._source_evidence(anchors, used)
-        self.assertIn('id="bundle-section-4"', evidence)
-        self.assertIn('IV. ARCHITECTURE', evidence)
 
     @staticmethod
     def _snapshot(paths):
@@ -173,34 +151,14 @@ class ArticleBlogMethodPackTests(unittest.TestCase):
         (reading / "plans" / "plan-001" / "glossary.tsv").write_bytes(b"private glossary\n")
         return workspace, source_root, bundle
 
-    @staticmethod
-    def _cli(module, args):
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            code = module.main(args)
-        text = stdout.getvalue() if code == 0 else stderr.getvalue()
-        return code, json.loads(text)
-
-    def test_pack_exposes_one_method_entry_with_unified_script_name(self):
-        self.assertTrue((METHODS / "SKILL.md").is_file())
-        self.assertTrue((METHODS / "reference" / "reading-blog-method.md").is_file())
-        self.assertTrue((METHODS / "scripts" / "article2blog.py").is_file())
-        self.assertFalse((METHODS / "scripts" / "paper2blog.py").exists())
-        self.assertFalse((ROOT / ".agents" / "skills" / "paper2blog").exists())
-        self.assertIn(ARTICLE_BLOG_METHOD_VERSION, (METHODS / "SKILL.md").read_text(encoding="utf-8"))
-
     def test_prepare_builds_skeleton_and_core_publishes_blog_without_reading_access(self):
         workspace, source_root, bundle = self._registered_paper()
         protected_before = self._snapshot((bundle, source_root / "reading"))
         pointers_before = (workspace / "state.json").read_bytes()
         candidate = source_root / ".blog-candidate"
 
-        code, prepared = self._cli(
-            ARTICLE2BLOG,
-            ["prepare", "--workspace", str(workspace), "--source-id", "Fixture-paper", "--candidate", str(candidate)],
-        )
+        prepared = prepare_registered(workspace, "Fixture-paper", candidate)
 
-        self.assertEqual(0, code)
         self.assertTrue(prepared["ok"])
         self.assertFalse(blog_root(workspace, "Fixture-paper").exists())
 
@@ -235,10 +193,7 @@ class ArticleBlogMethodPackTests(unittest.TestCase):
     def test_replayed_install_returns_the_recorded_result_without_republishing(self):
         workspace, source_root, _ = self._registered_paper()
         candidate = source_root / ".blog-candidate"
-        self._cli(
-            ARTICLE2BLOG,
-            ["prepare", "--workspace", str(workspace), "--source-id", "Fixture-paper", "--candidate", str(candidate)],
-        )
+        prepare_registered(workspace, "Fixture-paper", candidate)
         core = BlogCore(workspace)
         first = core.install_prepared(
             source_id="Fixture-paper", candidate=candidate, writer_id="test-writer", request_id="req-1"
@@ -255,10 +210,7 @@ class ArticleBlogMethodPackTests(unittest.TestCase):
     def test_a_second_writer_cannot_commit_blog_assets(self):
         workspace, source_root, _ = self._registered_paper()
         candidate = source_root / ".blog-candidate"
-        self._cli(
-            ARTICLE2BLOG,
-            ["prepare", "--workspace", str(workspace), "--source-id", "Fixture-paper", "--candidate", str(candidate)],
-        )
+        prepare_registered(workspace, "Fixture-paper", candidate)
         core = BlogCore(workspace)
         core.install_prepared(
             source_id="Fixture-paper", candidate=candidate, writer_id="writer-a", request_id="req-1"
@@ -277,10 +229,7 @@ class ArticleBlogMethodPackTests(unittest.TestCase):
     def test_commit_is_idempotent_and_records_status(self):
         workspace, source_root, _ = self._registered_paper()
         candidate = source_root / ".blog-candidate"
-        self._cli(
-            ARTICLE2BLOG,
-            ["prepare", "--workspace", str(workspace), "--source-id", "Fixture-paper", "--candidate", str(candidate)],
-        )
+        prepare_registered(workspace, "Fixture-paper", candidate)
         core = BlogCore(workspace)
         core.install_prepared(
             source_id="Fixture-paper", candidate=candidate, writer_id="writer-a", request_id="req-1"
@@ -312,45 +261,23 @@ class ArticleBlogMethodPackTests(unittest.TestCase):
         protected_before = self._snapshot((bundle, source_root / "reading"))
         pointers_before = (workspace / "state.json").read_bytes()
 
-        code, payload = self._cli(
-            ARTICLE2BLOG,
-            [
-                "prepare",
-                "--workspace",
-                str(workspace),
-                "--source-id",
-                "Fixture-paper",
-                "--candidate",
-                str(source_root / ".blog-candidate"),
-            ],
-        )
+        with self.assertRaises(BlogError) as caught:
+            prepare_registered(workspace, "Fixture-paper", source_root / ".blog-candidate")
 
-        self.assertEqual(1, code)
-        self.assertEqual("parser_bundle_invalid", payload["error_id"])
+        self.assertEqual("parser_bundle_invalid", caught.exception.error_id)
         self.assertFalse(blog_root(workspace, "Fixture-paper").exists())
         self.assertEqual(protected_before, self._snapshot((bundle, source_root / "reading")))
         self.assertEqual(pointers_before, (workspace / "state.json").read_bytes())
 
     def test_prepare_and_check_a_blog_workspace(self):
-        bundle = self.root / "bundle"
-        (bundle / "images").mkdir(parents=True)
-        (bundle / "content.md").write_text(
-            "# A Paper\n\n## Method\nEvidence.\n\n![Figure](images/image-001.png)\n",
-            encoding="utf-8",
-        )
-        (bundle / "metadata.json").write_text(
-            '{"title": "A Paper", "source_kind": "paper_pdf", "language": "en", "parser": "article-parser", "batch_id": "fixture-batch"}\n',
-            encoding="utf-8",
-        )
-        (bundle / "validation.json").write_text('{"ok": true}\n', encoding="utf-8")
-        (bundle / "images" / "image-001.png").write_bytes(png_bytes())
+        workspace, _, bundle = self._registered_paper()
         blog = self.root / "blog"
 
-        prepared = ARTICLE2BLOG._prepare(bundle, blog)
+        prepared = prepare_registered(workspace, "Fixture-paper", blog)
         self.assertTrue(prepared["ok"])
         self.assertTrue((blog / "assets" / "image-001.png").is_file())
         self.assertFalse((blog / "source.pdf").exists())
-        self.assertIn("A Paper", (blog / "evidence" / "evidence-map.md").read_text(encoding="utf-8"))
+        self.assertIn("Fixture Paper", (blog / "evidence" / "evidence-map.md").read_text(encoding="utf-8"))
 
         failed = validate_blog_candidate(blog, bundle=bundle)
         self.assertFalse(failed["ok"])
@@ -358,7 +285,7 @@ class ArticleBlogMethodPackTests(unittest.TestCase):
 
         (blog / "evidence" / "evidence-map.md").write_text(EVIDENCE_BODY, encoding="utf-8")
         (blog / "blog.md").write_text(BLOG_BODY, encoding="utf-8")
-        rendered = ARTICLE2BLOG._render(blog)
+        rendered = render_html(blog)
         self.assertTrue(rendered["ok"])
         html = (blog / "index.html").read_text(encoding="utf-8")
         self.assertIn("<h1>", html)
@@ -366,16 +293,13 @@ class ArticleBlogMethodPackTests(unittest.TestCase):
         self.assertIn("data:image/png;base64,", html)
         self.assertNotIn('src="assets/image-001.png"', html)
 
-        checked = validate_blog_candidate(blog, bundle=bundle)
+        checked = validate_blog_candidate(blog, bundle=bundle, require_html=True)
         self.assertEqual([], checked["errors"])
         self.assertTrue(checked["ok"])
 
     def test_reading_html_omits_internal_diagnostics_without_changing_evidence(self):
         blog = self.root / "quiet-blog"
-        bundle = self.root / "quiet-bundle"
         (blog / "evidence").mkdir(parents=True)
-        bundle.mkdir()
-        (bundle / "content.md").write_text("## 2 Method\nInternal source excerpt.\n", encoding="utf-8")
         (blog / "blog.md").write_text("# Reading\n\n第 2 节解释了方法。\n", encoding="utf-8")
         metadata = {"warnings": ["审计证据与证据缺口"], "verification_level": "paper_reading"}
         (blog / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
@@ -383,7 +307,7 @@ class ArticleBlogMethodPackTests(unittest.TestCase):
         evidence.write_text("原文锚点和内部审计证据", encoding="utf-8")
         protected = (blog / "metadata.json", evidence, blog / "blog.md")
         before = {path: path.read_bytes() for path in protected}
-        ARTICLE2BLOG._render(blog, bundle=bundle)
+        render_html(blog)
         markup = (blog / "index.html").read_text(encoding="utf-8")
         self.assertIn("第 2 节解释了方法", markup)
         self.assertNotIn('<aside class="source-evidence">', markup)
@@ -393,34 +317,10 @@ class ArticleBlogMethodPackTests(unittest.TestCase):
             self.assertNotIn(label, markup)
         self.assertEqual(before, {path: path.read_bytes() for path in protected})
 
-    def test_check_reports_a_stale_html(self):
-        bundle = self.root / "bundle"
-        (bundle / "images").mkdir(parents=True)
-        (bundle / "content.md").write_text("# A Paper\n\nEvidence.\n", encoding="utf-8")
-        (bundle / "metadata.json").write_text(
-            '{"source_kind": "paper_pdf", "language": "en", "parser": "article-parser", "batch_id": "b"}\n',
-            encoding="utf-8",
-        )
-        (bundle / "validation.json").write_text('{"ok": true}\n', encoding="utf-8")
-        blog = self.root / "blog"
-        ARTICLE2BLOG._prepare(bundle, blog)
-        (blog / "evidence" / "evidence-map.md").write_text(EVIDENCE_BODY, encoding="utf-8")
-        (blog / "blog.md").write_text(BLOG_BODY, encoding="utf-8")
-        ARTICLE2BLOG._render(blog)
-        (blog / "blog.md").write_text(BLOG_BODY + "\n补充一句。\n", encoding="utf-8")
-        stale_time = (blog / "index.html").stat().st_mtime_ns + 1_000_000_000
-        os.utime(blog / "blog.md", ns=(stale_time, stale_time))
-        checked = ARTICLE2BLOG._check(blog, require_html=True)
-        self.assertFalse(checked["ok"])
-        self.assertIn("index.html is stale or not rendered from the current blog.md", checked["errors"])
-
     def test_bundle_fingerprint_binding_detects_a_changed_bundle(self):
         workspace, source_root, bundle = self._registered_paper()
         candidate = source_root / ".blog-candidate"
-        self._cli(
-            ARTICLE2BLOG,
-            ["prepare", "--workspace", str(workspace), "--source-id", "Fixture-paper", "--candidate", str(candidate)],
-        )
+        prepare_registered(workspace, "Fixture-paper", candidate)
         metadata = json.loads((candidate / "metadata.json").read_text(encoding="utf-8"))
         self.assertEqual(bundle_fingerprint(bundle), metadata["bundle_fingerprint"])
         (bundle / "content.md").write_text("# Fixture Paper\n\nDifferent body.\n", encoding="utf-8")
@@ -443,7 +343,7 @@ class ArticleBlogBoundaryTests(unittest.TestCase):
             "CONTEXT.md",
             "docs/adr/0013-article-blog-dual-artifacts-and-failure-semantics.md",
             "docs/requirements/v0.2/stage-2-blog.md",
-            "tests/test_article_blog_method_pack.py",  # This guard names the retired identifier itself.
+            "tests/test_blog_renderer.py",  # This guard names the retired identifier itself.
         }
         findings = []
         for relative in self._tracked_paths():
@@ -460,24 +360,8 @@ class ArticleBlogBoundaryTests(unittest.TestCase):
                 findings.append(relative)
         self.assertEqual([], findings)
 
-    def test_method_pack_is_the_only_method_copy(self):
-        skipped = {"node_modules", ".git", "tmp", ".scratch", "workspace", "__pycache__"}
-        findings = [
-            path.relative_to(ROOT).as_posix()
-            for path in ROOT.rglob("*")
-            if path.is_file()
-            and path.name in {"reading-blog-method.md", "article2blog.py"}
-            and not skipped.intersection(path.parts)
-        ]
-        self.assertEqual(
-            sorted(
-                [
-                    "methods/article-blog/reference/reading-blog-method.md",
-                    "methods/article-blog/scripts/article2blog.py",
-                ]
-            ),
-            sorted(findings),
-        )
+    def test_retired_methods_tree_is_absent(self):
+        self.assertFalse((ROOT / "methods").exists())
 
 
 if __name__ == "__main__":

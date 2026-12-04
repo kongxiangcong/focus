@@ -1,42 +1,26 @@
-#!/usr/bin/env python3
-"""article-blog method pack: prepare a Blog Output candidate, render index.html, and check it.
+"""Prepare Reading Blog candidates and render their self-contained HTML.
 
-This is the single runtime copy of the article-blog scripts. It writes only into
-an explicit candidate directory; publishing `sources/<source-id>/blog/` is Core's
-job. The renderer is self-contained on purpose: no Node.js, npm package or
-network fetch may be required to produce a viewable HTML artifact.
+Artifacts are written inside the supplied candidate. BlogCore owns publication
+to the Source Library.
 """
-
 from __future__ import annotations
 
-import argparse
 import base64
 import html
 import json
 import re
 import shutil
-import sys
 import uuid
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".agents"))
+from .article_blog import ARTICLE_BLOG_METHOD_VERSION, ARTIFACT_FILES, HTML_MATH_SPAN, IMAGE_SUFFIXES, new_blog_metadata
+from .reading_workspace import WorkspaceError, validate_source_id
 
-from core import WorkspaceError, validate_source_id  # noqa: E402
-from core.article_blog import (  # noqa: E402
-    ARTICLE_BLOG_METHOD_VERSION,
-    ARTIFACT_FILES,
-    IMAGE_SUFFIXES,
-    new_blog_metadata,
-    _roman_section_number,
-    validate_blog_candidate,
-)
 
-IMAGE_SUFFIXES = set(IMAGE_SUFFIXES)
 MAX_HEADINGS = 20
 MAX_FIGURE_CANDIDATES = 12
 
-#: Offline formula rendering: the method pack vendors KaTeX, so no CDN is needed.
-KATEX_DIRECTORY = Path(__file__).resolve().parents[1] / "assets" / "katex"
+KATEX_DIRECTORY = Path(__file__).resolve().parent / "assets" / "katex"
 _KATEX_CACHE: dict[str, tuple[str, str]] = {}
 
 
@@ -126,7 +110,7 @@ EVIDENCE_MAP_TEMPLATE = """# Evidence Map（共享写作证据笔记）
 
 
 def _prepare(bundle: Path, candidate: Path) -> dict:
-    """Build the Blog Output skeleton from a published `paper_pdf` Parser Bundle."""
+    """Build the Blog Output skeleton from a published Parser Bundle."""
     bundle = bundle.resolve()
     required = [bundle / "content.md", bundle / "metadata.json", bundle / "validation.json"]
     missing = [path.name for path in required if not path.exists()]
@@ -174,7 +158,8 @@ def _prepare(bundle: Path, candidate: Path) -> dict:
     }
 
 
-def _prepare_registered(workspace: Path, source_id: str, candidate: Path) -> dict:
+def prepare_registered(workspace: Path, source_id: str, candidate: Path) -> dict:
+    """Prepare a Reading Blog candidate for the registered Source and Bundle."""
     workspace = workspace.resolve()
     if not workspace.is_dir():
         raise BlogError("workspace_missing", "Workspace does not exist")
@@ -201,9 +186,6 @@ def _prepare_registered(workspace: Path, source_id: str, candidate: Path) -> dic
         (candidate / "metadata.json").write_text(
             json.dumps(result["metadata"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
-    except BlogError:
-        shutil.rmtree(candidate, ignore_errors=True)
-        raise
     except Exception:
         shutil.rmtree(candidate, ignore_errors=True)
         raise
@@ -308,7 +290,7 @@ def _list_block(lines: list[str], image_src) -> str:
 
 
 def _markdown_to_html(markdown: str, image_src) -> str:
-    """Render the Markdown subset the method produces into HTML fragments."""
+    """Render the Markdown subset used in Reading Blog into HTML fragments."""
     text = markdown.replace("\r\n", "\n")
     fences: list[str] = []
 
@@ -386,16 +368,14 @@ def _markdown_to_html(markdown: str, image_src) -> str:
 
 
 PAGE_CSS = """
-:root { color-scheme: light; --paper:#ffffff; --ink:#1f2328; --muted:#5b6570; --line:#d8dee4; --accent:#2457a7; --code:#f5f7fa; --warn:#8a5a00; --warn-bg:#fff8e6; }
+:root { color-scheme: light; --paper:#ffffff; --ink:#1f2328; --muted:#5b6570; --line:#d8dee4; --accent:#2457a7; --code:#f5f7fa; }
 span.math-inline, span.math-display { font-family:"Cascadia Code","SFMono-Regular",Consolas,monospace; background:var(--code); border-radius:4px; padding:.1em .35em; }
 span.math-display { display:block; padding:.9rem; margin:1.3rem 0; overflow:auto; border:1px solid var(--line); border-radius:8px; }
 .katex-display { display:block; margin:1.3rem 0; text-align:center; overflow:auto; }
 .katex { font-size:1.05em; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--paper); color:var(--ink); font:17px/1.9 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif; }
-header { border-bottom:1px solid var(--line); padding:20px 0 0; background:var(--paper); position:sticky; top:0; z-index:2; }
 .wrap { width:min(780px, calc(100% - 40px)); margin:0 auto; }
-       padding:10px 18px; border-radius:8px 8px 0 0; cursor:pointer; font-size:15px; }
 .panel { display:none; padding:8px 0 64px; }
 .panel[data-active="true"] { display:block; }
 h1,h2,h3,h4,h5,h6 { line-height:1.4; font-weight:700; text-wrap:balance; overflow-wrap:anywhere; }
@@ -429,23 +409,6 @@ table { display:block; width:100%; overflow:auto; border-collapse:collapse; marg
 th,td { border:1px solid var(--line); padding:.5rem .7rem; vertical-align:top; }
 th { background:var(--code); text-align:left; }
 hr { border:0; border-top:1px solid var(--line); margin:2rem 0; }
-footer { border-top:1px solid var(--line); color:var(--muted); font-size:14px; padding:20px 0 48px; }
-footer .warn { background:var(--warn-bg); color:var(--warn); border:1px solid #f0dca8; border-radius:8px; padding:12px 16px; margin-bottom:16px; }
-.source-evidence { border-top:1px solid var(--line); padding:18px 0 30px; }
-.source-evidence details { margin:.5rem 0; }
-.source-evidence pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
-"""
-
-PAGE_JS = """
-document.addEventListener('click', function (event) {
-  var source = event.target.closest('a.source-anchor');
-  if (source) {
-    var excerpt = document.getElementById(source.getAttribute('href').slice(1));
-    if (excerpt && excerpt.tagName === 'DETAILS') { excerpt.open = true; }
-    return;
-  }
-
-});
 """
 
 #: KaTeX is embedded, so the page renders formulas with no network at all. The
@@ -477,10 +440,8 @@ def _katex_runtime() -> tuple[str, str]:
         return cached
     css_path = KATEX_DIRECTORY / "katex.min.css"
     script_path = KATEX_DIRECTORY / "katex.min.js"
-    css = css_path.read_text(encoding="utf-8") if css_path.is_file() else ""
-    script = script_path.read_text(encoding="utf-8") if script_path.is_file() else ""
-    if css:
-        css = _inline_katex_fonts(css, KATEX_DIRECTORY / "fonts")
+    css = _inline_katex_fonts(css_path.read_text(encoding="utf-8"), KATEX_DIRECTORY / "fonts")
+    script = script_path.read_text(encoding="utf-8")
     value = (css, script)
     _KATEX_CACHE["css"] = value
     return value
@@ -506,12 +467,12 @@ def _inline_katex_fonts(css: str, fonts: Path) -> str:
     return css
 
 
-def _image_source(blog_dir: Path, embed: bool):
+def _image_source(blog_dir: Path):
     def resolve(link: str) -> str:
         if "://" in link:
             return link
         path = (blog_dir / link).resolve()
-        if embed and path.is_file():
+        if path.is_relative_to(blog_dir) and path.is_file():
             suffix = path.suffix.lower()
             mime = {
                 ".png": "image/png",
@@ -530,229 +491,48 @@ def _image_source(blog_dir: Path, embed: bool):
     return resolve
 
 
-def _html_document(
-    title: str,
-    panels: list[tuple[str, str, str]],
-    footer: str,
-    *,
-    embed_katex: bool = False,
-    source_evidence: str = "",
-) -> str:
-    bodies = "\n".join(
-        f'<section class="panel" id="panel-{index}" aria-label="{_escape(label)}" '
-        f'data-kind="{_escape(kind)}" data-active="true">{body}</section>'
-        for index, (label, body, kind) in enumerate(panels)
-    )
+def _html_document(title: str, body: str, *, embed_katex: bool) -> str:
     styles = f"<style>{PAGE_CSS}</style>"
-    scripts = f"<script>{PAGE_JS}</script>"
+    scripts = ""
     if embed_katex:
         katex_css, katex_script = _katex_runtime()
-        if katex_css:
-            styles += f"\n<style>{katex_css}</style>"
-        if katex_script:
-            scripts = f"<script>{katex_script}</script>\n{scripts}\n<script>{KATEX_INIT_JS}</script>"
+        styles += f"\n<style>{katex_css}</style>"
+        scripts = f"<script>{katex_script}</script>\n<script>{KATEX_INIT_JS}</script>\n"
     return (
-        "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n"
-        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
-        f"<meta name=\"generator\" content=\"article-blog {ARTICLE_BLOG_METHOD_VERSION}\">\n"
+        '<!doctype html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f'<meta name="generator" content="article-blog {ARTICLE_BLOG_METHOD_VERSION}">\n'
         f"<title>{_escape(title)}</title>\n{styles}\n</head>\n<body>\n"
-        "<main class=\"wrap\">" + bodies + source_evidence + "</main>\n"
-        + ("<footer><div class=\"wrap\">" + footer + "</div></footer>\n" if footer else "") +
-        f"{scripts}\n</body>\n</html>\n"
+        '<main class="wrap"><section class="panel" id="panel-0" aria-label="带读博客" '
+        f'data-kind="reading_blog" data-active="true">{body}</section></main>\n'
+        f"{scripts}</body>\n</html>\n"
     )
 
 
-def _footer(metadata: dict) -> str:
-    """Diagnostics remain in metadata; the reading page has no audit footer."""
-    return ""
-
-
-SOURCE_MENTION = re.compile(
-    r"第\s*(\d+(?:\.\d+)*)\s*节|\b(Figure|Fig\.|Table)\s*(\d+)\b|公式\s*[（(]\s*(\d+)\s*[)）]",
-    flags=re.IGNORECASE,
-)
-
-
-def _bundle_anchors(bundle: Path | None) -> dict[str, tuple[str, str]]:
-    """Keep traceable source excerpts inside the self-contained HTML."""
-    if bundle is None or not (bundle / "content.md").is_file():
-        return {}
-    lines = (bundle / "content.md").read_text(encoding="utf-8", errors="replace").splitlines()
-    anchors: dict[str, tuple[str, str]] = {}
-    for index, line in enumerate(lines):
-        section = re.match(r"^\s*#{0,6}\s*(\d+(?:\.\d+){0,3})\s+\S", line)
-        number = section.group(1) if section else None
-        roman = re.match(r"^#{1,6}\s+([IVXLCDM]+)(?:[.)]\s+|\s+)\S", line, re.IGNORECASE)
-        if roman:
-            token = roman.group(1).upper()
-            values = {'I': 1, 'V': 5, 'X': 10, 'L': 50, 'C': 100, 'D': 500, 'M': 1000}
-            value = sum(-values[c] if i + 1 < len(token) and values[c] < values[token[i + 1]]
-                        else values[c] for i, c in enumerate(token))
-            if _roman_section_number(value) == token:
-                number = str(value)
-        if number:
-            key = "section-" + number.replace(".", "-")
-            anchors.setdefault(key, (f"原文第 {number} 节", "\n".join(lines[index:index + 8])[:1000]))
-        figure = re.match(r"^\s*(Figure|Fig\.|Table)\s*(\d+)\s*(?:[:.]|\s+)", line, flags=re.IGNORECASE)
-        if not figure:
-            figure = re.match(r"^\s*!\[(Figure|Fig\.|Table)\s*(\d+)\]", line, flags=re.IGNORECASE)
-        if figure:
-            kind = "table" if figure.group(1).lower() == "table" else "figure"
-            number = figure.group(2)
-            anchors.setdefault(f"{kind}-{number}", (f"原文 {figure.group(1)} {number}", line[:1000]))
-        formula = re.search(r"\\tag\{(\d+)\}", line)
-        if formula:
-            number = formula.group(1)
-            anchors.setdefault(f"formula-{number}", (f"原文公式（{number}）", line[:1000]))
-    return anchors
-
-
-def _link_bundle_mentions(body: str, anchors: dict[str, tuple[str, str]], used: list[str]) -> str:
-    """Link only visible text nodes, never attributes, code or existing links."""
-    parts = re.split(r"(<[^>]+>)", body)
-    blocked: list[str] = []
-
-    def link(match: re.Match) -> str:
-        if match.group(1):
-            key = "section-" + match.group(1).replace(".", "-")
-        elif match.group(2):
-            key = ("table-" if match.group(2).lower() == "table" else "figure-") + match.group(3)
-        else:
-            key = "formula-" + match.group(4)
-        if key not in anchors:
-            return match.group(0)
-        if key not in used:
-            used.append(key)
-        return f'<a class="source-anchor" href="#bundle-{key}">{match.group(0)}</a>'
-
-    for index, part in enumerate(parts):
-        if part.startswith("<"):
-            closing = re.match(r"</\s*([a-z]+)", part, flags=re.IGNORECASE)
-            opening = re.match(r"<\s*([a-z]+)", part, flags=re.IGNORECASE)
-            if closing and blocked and closing.group(1).lower() == blocked[-1]:
-                blocked.pop()
-            elif opening and opening.group(1).lower() in {"a", "code", "pre", "script", "style"}:
-                blocked.append(opening.group(1).lower())
-        elif not blocked:
-            parts[index] = SOURCE_MENTION.sub(link, part)
-    return "".join(parts)
-
-
-def _source_evidence(anchors: dict[str, tuple[str, str]], used: list[str]) -> str:
-    if not used:
-        return ""
-    items = "".join(
-        f'<details id="bundle-{key}" data-source-anchor="{key}"><summary>{_escape(anchors[key][0])}</summary>'
-        f'<pre>{_escape(anchors[key][1])}</pre></details>'
-        for key in used
-    )
-    return '<aside class="source-evidence"><h2>原文锚点</h2><p>以下摘录来自本 Source 的 Parser Bundle。</p>' + items + '</aside>'
-
-
-def _render(blog_dir: Path, *, embed_images: bool = True, bundle: Path | None = None) -> dict:
-    """Render the Reading Blog into one self-contained index.html.
-
-    Rendering only writes index.html. A failure here leaves the Markdown file
-    and any previously published HTML exactly as they were.
-    """
+def render_html(blog_dir: Path) -> dict:
+    """Render blog.md into a self-contained index.html inside the candidate."""
     blog_dir = blog_dir.resolve()
     blog_path = blog_dir / ARTIFACT_FILES["reading_blog"]
     if not blog_path.is_file():
         raise BlogError("blog_md_missing", "blog.md is missing; nothing to render")
-    metadata = _read_json(blog_dir / "metadata.json") if (blog_dir / "metadata.json").is_file() else {}
     blog = blog_path.read_text(encoding="utf-8", errors="replace")
     heading = re.search(r"^#\s+(.+?)\s*$", blog, flags=re.MULTILINE)
     title = heading.group(1) if heading else "Blog Output"
-    image_src = _image_source(blog_dir, embed_images)
-    panels: list[tuple[str, str, str]] = [
-        ("带读博客", _markdown_to_html(blog, image_src), "reading_blog")
-    ]
-    document = _html_document(
-        title, panels, _footer(metadata), embed_katex="data-tex" in "".join(body for _, body, _ in panels),
-    )
+    body = _markdown_to_html(blog, _image_source(blog_dir))
+    embed_katex = bool(HTML_MATH_SPAN.search(body))
+    document = _html_document(title, body, embed_katex=embed_katex)
     target = blog_dir / ARTIFACT_FILES["html"]
     temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     try:
         temporary.write_text(document, encoding="utf-8")
         temporary.replace(target)
     finally:
-        if temporary.exists():
-            temporary.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
     return {
         "ok": True,
         "output": str(target),
         "characters": len(document),
-        "panels": len(panels),
-        "embed_images": embed_images,
-        "embed_katex": "data-tex" in document,
+        "panels": 1,
+        "embed_images": True,
+        "embed_katex": embed_katex,
     }
-
-
-# --------------------------------------------------------------------------- check
-
-
-def _check(blog_dir: Path, *, require_html: bool = False) -> dict:
-    blog_dir = blog_dir.resolve()
-    bundle = blog_dir.parent / "parser-bundle"
-    result = validate_blog_candidate(
-        blog_dir,
-        bundle=bundle if bundle.is_dir() else None,
-        require_html=require_html,
-    )
-    if require_html:
-        html_path = blog_dir / ARTIFACT_FILES["html"]
-        blog_path = blog_dir / ARTIFACT_FILES["reading_blog"]
-        if html_path.is_file() and blog_path.is_file():
-            if html_path.stat().st_mtime_ns < blog_path.stat().st_mtime_ns:
-                result["errors"].append("index.html is stale or not rendered from the current blog.md")
-                result["ok"] = False
-    result["output"] = str(blog_dir)
-    result["method_version"] = ARTICLE_BLOG_METHOD_VERSION
-    return result
-
-
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
-    subparsers = parser.add_subparsers(dest="command", required=True)
-    prepare = subparsers.add_parser("prepare")
-    prepare.add_argument("--workspace", type=Path, required=True)
-    prepare.add_argument("--source-id", required=True)
-    prepare.add_argument("--candidate", type=Path, required=True)
-    check = subparsers.add_parser("check")
-    check.add_argument("blog", type=Path)
-    check.add_argument("--require-html", action="store_true")
-    render = subparsers.add_parser("render")
-    render.add_argument("blog", type=Path)
-    render.add_argument(
-        "--no-embed-images",
-        dest="embed_images",
-        action="store_false",
-        help="keep image links instead of inlining them; the default inlines every image",
-    )
-    return parser
-
-
-def main(argv: list[str] | None = None) -> int:
-    try:
-        args = _build_parser().parse_args(argv)
-        if args.command == "prepare":
-            result = _prepare_registered(args.workspace, args.source_id, args.candidate)
-        elif args.command == "render":
-            result = _render(args.blog, embed_images=getattr(args, "embed_images", True))
-        else:
-            result = _check(args.blog, require_html=args.require_html)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0 if result.get("ok") else 1
-    except BlogError as exc:
-        print(json.dumps({"ok": False, "error_id": exc.error_id, "message": str(exc)}, ensure_ascii=False), file=sys.stderr)
-        return 1
-    except WorkspaceError as exc:
-        print(json.dumps({"ok": False, "error_id": exc.error_id, "message": str(exc)}, ensure_ascii=False), file=sys.stderr)
-        return 1
-    except OSError as exc:
-        print(json.dumps({"ok": False, "error_id": "blog_output_write_failed", "message": str(exc)}, ensure_ascii=False), file=sys.stderr)
-        return 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

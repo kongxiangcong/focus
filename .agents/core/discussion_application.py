@@ -28,10 +28,6 @@ class DiscussionApplication:
         self.notes = SourceNotes(Path(workspace), writer_id=writer_id)
         self.highlights = SourceHighlights(self.notes)
 
-    @staticmethod
-    def method() -> str:
-        return (Path(__file__).resolve().parents[2] / "methods" / "source-discussion" / "METHOD.md").read_text(encoding="utf-8")
-
     def bind(self, *, source_id: str, request_id: str, content: str,
              bundle_version: str | None = None, reading_version=None) -> dict:
         SourceNotes._check_request(request_id)

@@ -1,5 +1,7 @@
 import type { AnnotationLayer, ReaderChunk, ReadingHighlight, SentenceLocator, SentenceQuote, SourceNote } from "@focus/reader-contracts";
 import { readingOwner } from "./reading-owner";
+import { hastAnnotatableText } from "./annotatable-text";
+import { markdownTree } from "./markdown-pipeline";
 
 export type Located = { kind: "highlight"; item: ReadingHighlight } | { kind: "note"; item: SourceNote & { sentence: SentenceLocator } };
 export interface ResolvedMark { key: string; start: number; end: number; highlight?: ReadingHighlight; note?: SourceNote & { sentence: SentenceLocator } }
@@ -25,16 +27,27 @@ export function resolveRange(text: string, loc: Pick<SentenceLocator, "range" | 
   return winner < 0 ? null : { start: winner, end: winner + quote.exact.length };
 }
 
-export function groupLocated(highlights: readonly ReadingHighlight[], notes: readonly SourceNote[], groups: readonly { id: string; chunk: ReaderChunk | null }[]): Map<string, Located[]> {
+export function groupLocated(highlights: readonly ReadingHighlight[], notes: readonly SourceNote[], groups: readonly { id: string; chunk: ReaderChunk | null }[], preferredPlanId?: string): Map<string, Located[]> {
   const records: Located[] = [...highlights.map(item => ({ kind: "highlight" as const, item })), ...notes.flatMap(item => item.sentence ? [{ kind: "note" as const, item: { ...item, sentence: item.sentence } }] : [])];
   const projected = new Map<string, Located[]>();
+  const rendered = new Map<string, string>();
   for (const record of records) {
     const { item } = record;
     if (item.deleted || item.sourceUpdated) continue;
     const loc = record.kind === "highlight" ? record.item : record.item.sentence;
     const anchor = record.kind === "highlight" ? record.item : record.item.anchor;
     if (!anchor) continue;
-    const owner = readingOwner(groups, item.sourceId, anchor, loc);
+    const eligible = groups.filter(({ chunk }) => {
+      if (!chunk || chunk.sourceId !== item.sourceId || chunk.bundleVersion !== anchor.bundle ||
+          chunk.sourceLines[0] > anchor.sourceLines[1] || anchor.sourceLines[0] > chunk.sourceLines[1]) return false;
+      const markdown = loc.layer === "source" ? chunk.sourceMarkdown : chunk.translation;
+      if (markdown === null) return false;
+      if (!rendered.has(markdown)) rendered.set(markdown, hastAnnotatableText(markdownTree(markdown)));
+      return resolveRange(rendered.get(markdown)!, loc) !== null;
+    });
+    const preferred = preferredPlanId ? eligible.filter(({ chunk }) => chunk?.planId === preferredPlanId) : [];
+    const owner = readingOwner(preferred, item.sourceId, anchor, loc) ?? readingOwner(eligible, item.sourceId, anchor, loc)
+      ?? readingOwner(groups, item.sourceId, anchor, loc);
     if (owner) projected.set(owner.id, [...(projected.get(owner.id) ?? []), record]);
   }
   return projected;

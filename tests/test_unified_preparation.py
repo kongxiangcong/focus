@@ -1,13 +1,39 @@
 """Unified preparation through the production upload and reading HTTP routes."""
+import http.client
 import json
 import threading
 import time
 import unittest
 
-from test_stage4_reading import ReadingRuntimeDouble, with_structure
+from test_stage4_reading import QuestionRuntime, ReadingRuntimeDouble, with_structure
 import test_stage5_ingestion as ingestion
 from test_html_ingestion import saved_html
 from core.source_markdown import MARKDOWN_IMAGE_RE
+from core.source_translation import SourceTranslation, TranslationIssue
+
+
+class TranslationMarkupTests(unittest.TestCase):
+    def test_one_missing_formula_and_one_replaced_image_do_not_shift_matching_content(self):
+        original = ('Use $x$ and $y$.\n![Figure](images/right.png)\n\n'
+                    '$$\na=b+c\n$$\n\n`print(x)` and $z$.')
+        rejected = ('使用 $y$。\n![图](images/wrong.png)\n\n'
+                    '$$\na=b+c\n$$\n\n`print(x)` 和 $z$。')
+        with self.assertRaises(TranslationIssue) as error:
+            SourceTranslation.validate_markup(original, rejected)
+        issue = error.exception.issue
+        self.assertEqual(('inline_math', '$x$', None),
+                         (issue['category'], issue['expected'], issue['actual']))
+        self.assertEqual([('missing', 'inline_math', '$x$', None),
+                          ('replaced', 'image', 'images/right.png', 'images/wrong.png')],
+                         [(d['change'], d['category'], d['expected'], d['actual']) for d in issue['differences']])
+
+    def test_math_after_literal_code_and_duplicate_protected_tokens_are_checked(self):
+        original = '```text\n# $$ is literal\n```\n\nThen $$\na + b\n$$. Keep `x` and `x`.'
+        rejected = '```text\n# $$ is literal\n```\n\n然后 $$\na - b\n$$. 保留 `x`。'
+        with self.assertRaises(TranslationIssue) as error:
+            SourceTranslation.validate_markup(original, rejected)
+        self.assertEqual([('block_math', 'replaced'), ('verbatim', 'missing')],
+                         [(d['category'], d['change']) for d in error.exception.issue['differences']])
 
 
 class PausedReading(ReadingRuntimeDouble):
@@ -73,14 +99,14 @@ class UnifiedPreparationTests(unittest.TestCase):
         source, = self.request('GET', '/library/sources')
         return '/library/sources/' + source['sourceId']
 
-    def use_runtime(self, runtime):
+    def use_runtime(self, runtime, **kwargs):
         self.stop_host()
         self.reading = runtime
-        self.start_host(reading_runtime=runtime)
+        self.start_host(reading_runtime=runtime, **kwargs)
         self.addCleanup(runtime.continue_check.set)
         self.addCleanup(runtime.continue_context.set)
 
-    def test_upload_publishes_mapped_translation_before_both_reading_modes_open(self):
+    def test_upload_keeps_mapped_translation_unready_until_both_reading_modes_can_open(self):
         self.use_runtime(PausedReading())
         try:
             route = self.upload('demonstration.md', b'# Demonstration\n\nAn independent translation.\n')
@@ -95,7 +121,7 @@ class UnifiedPreparationTests(unittest.TestCase):
             self.reading.continue_context.set()
             self.assertTrue(self.reading.check_started.wait(8))
             translated = self.request('GET', route + '/document')
-            self.assertEqual('ready', translated['translation']['status'])
+            self.assertEqual('running', translated['translation']['status'])
             heading, prose = translated['translation']['segments']
             self.assertEqual(('# 演示', '独立译文。'), (heading['text'], prose['text']))
             self.assertEqual([3, 3], prose['sourceLines'])
@@ -114,6 +140,47 @@ class UnifiedPreparationTests(unittest.TestCase):
         finally:
             self.reading.continue_context.set()
             self.reading.continue_check.set()
+
+    def test_upload_cleans_spacing_only_in_translation_prose(self):
+        protected = (
+            '公式 $\\text{甲  乙}$，with an explanation，行内代码 `甲  乙`，'
+            '图片 ![甲  乙](https://example.org/figure.png "甲  乙")，'
+            '链接 [甲  乙](https://example.org/figure\\) "标题 )甲  乙")，'
+            '高亮 ==甲  乙==，原样标记 <code data-label="甲  乙">甲  乙</code>。  \n'
+            'The following sentence preserves the Markdown line break.\n\n'
+            'An ambiguous link [paper](https://example.org/a(b(c)) "甲  乙").\n'
+            '\n```python\nprint("甲  乙")\n```\n\n'
+            '$$\n\\text{甲  乙}\n$$\n'
+        )
+        original = ('# Demonstration\n\nThe first paragraph demonstrates protected Markdown.\n\n'
+                    'This is the English opening. ' + protected)
+
+        class SpacingRuntime(PausedReading):
+            def plan(self, **kwargs):
+                draft = super().plan(**kwargs)
+                draft['chunks'][0]['images'] = []
+                return draft
+
+            def translate_document(self, *, segments, **kwargs):
+                self.calls.append('document')
+                return [{'id': segment['id'], 'text': segment['source_text']
+                         .replace('This is the English opening. ', '译文  开头。')
+                         .replace('with an explanation', '紧接  说明')} for segment in segments]
+
+        self.use_runtime(SpacingRuntime())
+        route = self.upload('translation-spacing.md', original.encode())
+        self.reading.continue_context.set()
+        self.reading.continue_check.set()
+        self.assertTrue(self.wait_ready(route)['ready'])
+        document = self.request('GET', route + '/document')
+        self.assertEqual(original, document['markdown'])
+        expected = (original.replace('This is the English opening. ', '译文开头。')
+                    .replace('with an explanation', '紧接说明'))
+        actual = original
+        for segment in reversed(document['translation']['segments']):
+            first, last = segment['sourceOffsets']
+            actual = actual[:first] + segment['text'] + actual[last:]
+        self.assertEqual(expected, actual)
 
     def test_chinese_upload_waits_for_chunks_without_translating(self):
         self.use_runtime(PausedReading())
@@ -221,6 +288,110 @@ class UnifiedPreparationTests(unittest.TestCase):
         self.assertTrue(self.wait_ready(route)['ready'])
         self.assertEqual(6, len(feedback))
 
+    def test_batch_retry_keeps_public_original_and_blog_while_specific_translation_findings_change(self):
+        class Review(PausedReading):
+            advisory_only = False
+            retry_started = threading.Event()
+            continue_retry = threading.Event()
+            proposed = '本轮候选译文仅能在修订执行路径内查看。'
+
+            def check(self, *, chunks, **kwargs):
+                coverage = [chunk['chunk_id'] for chunk in chunks]
+                if self.advisory_only:
+                    self.retry_started.set()
+                    if not self.continue_retry.wait(8):
+                        raise TimeoutError('Test did not release recovery')
+                if self.advisory_only:
+                    return {'passed': False, 'coverage': coverage, 'issues': {coverage[0]: '删掉多余空格。'}}
+                quote = 'Table 1 reports throughput'
+                segment = next(part for part in chunks[0]['translation_segments'] if quote in part['source_text'])
+                return {'coverage': coverage, 'advisory': {}, 'blocking': {coverage[0]: [{
+                    'category': 'reversal', 'message': '结论的方向颠倒了。', 'segment_id': segment['id'],
+                    'source_lines': segment['sourceLines'], 'source_quote': quote, 'translation_quote': quote}]}}
+
+            def translate(self, *, chunk, **kwargs):
+                self.calls.append('repair')
+                return chunk['source_text'] + '\n\n' + self.proposed
+
+        runtime = Review()
+        self.use_runtime(runtime, backend_factory=QuestionRuntime)
+        try:
+            original = b'%PDF translation recovery original'
+            route = self.upload_pdf_with_blog(original)
+            runtime.continue_context.set()
+            batch, = self.request('GET', '/library/batches')
+            item, = ingestion.SingleIngestionTests.wait_batch(self, batch['batchId'])['items']
+            error = item['error']
+            self.assertEqual('translation_failed', error['error_id'])
+            self.assertTrue(error['diagnostics'], error)
+            finding, = error['diagnostics']
+            self.assertEqual(('repair', 'reversal', 'blocking', 3, 'exhausted'),
+                tuple(finding[key] for key in ('stage', 'category', 'severity', 'attempts', 'disposition')))
+            self.assertEqual(item['sourceId'], finding['source_id'])
+            self.assertEqual(1, finding['reading_version'])
+            self.assertEqual('chunk-001', finding['chunk_id'])
+            self.assertNotIn(runtime.proposed, str(error))
+            failed = self.request('GET', route + '/preparation')
+            self.assertEqual(error['diagnostics'], failed['diagnostics'])
+            self.assertFalse(failed['ready'] or failed['selected_ready'])
+            self.assertNotEqual('ready', self.request('GET', route + '/document')['translation']['status'])
+            self.request('POST', route + '/discuss', {'selection': {'workbenchId': 'diagnostic-http', 'generation': 1}})
+            message = {'sourceId': item['sourceId'], 'readingVersion': failed['reading_version'], 'content': '解释这个段落'}
+            refused = self.request('POST', '/reader/messages', {**message, 'requestId': 'before-translation-ready'},
+                                   expected_status=400)
+            self.assertIn('当前轮次仍在准备', refused['message'])
+            self.assertEqual(original, self.asset(route + '/original'))
+            blog = self.asset(route + '/blog/html')
+            self.assertIn(b'<html', blog)
+            blog_status = self.request('GET', route + '/blog')
+            runtime.advisory_only = True
+            self.request('POST', '/library/batches/' + batch['batchId'] + '/retry-item',
+                         {'requestId': 'retry-specific-translation-finding', 'itemId': item['itemId']})
+            self.assertTrue(runtime.retry_started.wait(8))
+            restoring = self.request('GET', route + '/preparation')
+            self.assertNotEqual(failed['attempt'], restoring['attempt'])
+            for request_id in ('resume-during-batch', 'resume-during-batch', 'repeat-source-resume'):
+                response = self.request('POST', route + '/preparation/resume', {'requestId': request_id})
+                self.assertEqual(restoring['attempt'], response['preparations'][item['sourceId']]['attempt'])
+            runtime.continue_retry.set()
+            self.assertEqual('completed', ingestion.SingleIngestionTests.wait_batch(self, batch['batchId'])['status'])
+            ready = self.request('GET', route + '/preparation')
+            self.assertTrue(ready['ready'])
+            self.assertEqual(['advisory'], [row['severity'] for row in ready['diagnostics']])
+            self.assertEqual('ready', self.request('GET', route + '/document')['translation']['status'])
+            opened = self.request('POST', route + '/open', {'requestId': 'open-advisory-only-reading'})
+            self.assertTrue(opened['preparations'][item['sourceId']]['ready'])
+            self.request('POST', '/reader/messages', {**message, 'requestId': 'after-translation-ready'})
+            self.host.worker.join(8)
+            self.assertIn('解释仅针对引用的段落。', str(self.request('GET', '/reader/window')['conversation']))
+            self.assertEqual(original, self.asset(route + '/original'))
+            self.assertEqual(blog, self.asset(route + '/blog/html'))
+            self.assertEqual(blog_status, self.request('GET', route + '/blog'))
+            self.assertEqual(1, runtime.calls.count('document'))
+            self.assertEqual(3, runtime.calls.count('repair'))
+            self.assertEqual(1, len(self.runtime.calls))
+        finally:
+            runtime.continue_context.set()
+            runtime.continue_retry.set()
+
+    def asset(self, route):
+        connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+        try:
+            connection.request('GET', route)
+            response = connection.getresponse()
+            self.assertEqual(200, response.status)
+            return response.read()
+        finally:
+            connection.close()
+
+    def upload_pdf_with_blog(self, content):
+        item = self.request('POST', '/library/inbox?name=recovery.pdf', content)
+        self.request('POST', '/library/batches', {'itemIds': [item['item_id']],
+            'requestId': 'upload-diagnostics-recovery', 'generateBlog': True, 'prepareReading': True})
+        self.assertTrue(self.reading.context_started.wait(8))
+        source, = self.request('GET', '/library/sources')
+        return '/library/sources/' + source['sourceId']
+
     def test_pdf_upload_uses_the_same_readiness_gate(self):
         self.assert_upload_ready('article.pdf', b'%PDF test original')
 
@@ -253,7 +424,7 @@ class HistoricalPreparationTests(unittest.TestCase):
         fixture = host.fixture
         fixture.core(host.workspace).save_prepared_translation(
             source_id='fixture-paper', plan_id='plan-001', chunk_id='chunk-001',
-            translation='# 论文\n\n## 方法\n\n旧的译文保留在这里。')
+            translation='# 论文\n\n## 方法\n\n![架构图](images/image-001.png)\n旧的译文保留在这里。')
         runtime = PausedReading()
         runtime.continue_check.set()
         runtime.continue_context.set()

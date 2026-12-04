@@ -23,6 +23,7 @@ from .backend_setup import BackendSetup
 from .progress import CORE_LABELS, activity_label
 from core import INGESTION_SERVICES, BlogApplication, IngestionApplication, AutoMinerUParser
 from core.reading_application import ReadingApplication
+from core.reading_diagnostics import ReadingPreparationError
 from core.reading_workspace import has_started_reading
 from core.reading_progress import ReadingProgress, ProgressApplication
 from core.processing_application import ProcessingApplication, supports_ingestion_blog
@@ -258,6 +259,12 @@ class HostService:
         except OSError:
             return None
 
+    def _translation_stamp(self, source_id, state):
+        directory = self.workspace / 'sources' / source_id / 'reading' / 'translations'
+        version = selected_version(state, source_id)
+        paths = [directory / f'{version}.json', *sorted(directory.glob(f'{version}-*.json'))]
+        return tuple((path.name, self._path_stamp(path)) for path in paths)
+
     def _memo_disk(self, key, stamp, compute):
         cached = self._disk_memo.get(key)
         if cached is not None and cached[0] == stamp:
@@ -410,6 +417,7 @@ class HostService:
                 state_stamp,
                 self._path_stamp(path),
                 self._path_stamp(root / 'source.json'),
+                self._translation_stamp(source_id, selected_state),
                 bool(self.reading_workers.get(source_id) and self.reading_workers[source_id].is_alive()),
             )
             preparation = self._memo_disk(
@@ -418,7 +426,7 @@ class HostService:
             if preparation:
                 preparations[source_id] = {key: preparation.get(key) for key in
                     ('source_id', 'status', 'step', 'total', 'completed', 'ready', 'error', 'plan_id', 'run_id', 'attempt',
-                     'glossary_revision',
+                     'glossary_revision', 'reading_version', 'diagnostics', 'resumable',
                      'selected_plan_id', 'selected_ready', 'candidate')}
                 projected = preparations[source_id]
                 if preparation.get('document_batch') and preparation['step'] == 'document':
@@ -457,11 +465,13 @@ class HostService:
                 state_path = self.workspace / 'state.json'
                 state_bytes = state_path.read_bytes() if state_path.exists() else b''
                 version = (state_path.stat().st_mtime_ns, len(state_bytes), hash(state_bytes)) if state_bytes else None
+                core_state = json.loads(state_bytes.decode('utf-8')) if state_bytes else {}
+                translation_stamps = tuple(self._translation_stamp(source, core_state)
+                                           for source in core_state.get('sources', {}))
                 cached = self._snapshot_cache
-                if (cached is not None and cached[0] == (page, version, self.generation)
+                if (cached is not None and cached[0] == (page, version, self.generation, translation_stamps)
                         and time.monotonic() - cached[1] < 1.0):
                     return page, copy.deepcopy(cached[2])
-                core_state = json.loads(state_bytes.decode('utf-8')) if state_bytes else {}
                 source_id = self.state.get('discussionSourceId') or core_state.get('current_source_id')
                 if source_id:
                     # Selection allocates identity and binds legacy messages. It
@@ -478,8 +488,11 @@ class HostService:
             with self.lock:
                 after_bytes = state_path.read_bytes() if state_path.exists() else b''
                 current_version = (state_path.stat().st_mtime_ns, len(after_bytes), hash(after_bytes)) if after_bytes else None
-                if page == self.page_generation and version == current_version:
-                    self._snapshot_cache = ((page, version, self.generation), time.monotonic(), copy.deepcopy(window))
+                if (page == self.page_generation and version == current_version
+                        and translation_stamps == tuple(self._translation_stamp(source, core_state)
+                                                       for source in core_state.get('sources', {}))):
+                    self._snapshot_cache = ((page, version, self.generation, translation_stamps), time.monotonic(),
+                                            copy.deepcopy(window))
                     return page, window
         raise ValueError('Workspace is closing')
 
@@ -879,7 +892,7 @@ class HostService:
             worker = self.reading_workers.get(source_id)
             if worker and worker.is_alive():
                 preparation = self.reading_app.status(source_id)
-                if not preparation or preparation['status'] not in ('failed', 'cancelled', 'interrupted'):
+                if not preparation or not preparation.get('resumable'):
                     return self.snapshot()
             run = self.reading_app.resume(source_id, request_id=request_id)
             self._start_reading_worker(source_id, run)
@@ -1081,7 +1094,9 @@ class HostService:
         first = by_id[next(iter(selected))][1]['sourceOffsets'][0]
         last = by_id[next(reversed(selected))][1]['sourceOffsets'][1]
         placement = {'sourceId': source_id, 'bundle': bundle, 'sourceLines': list(source.line_span(first, last))}
-        return {**selection, 'chunkIds': chunk_ids, 'chunkRanges': chunk_ranges}, placement
+        ranges = [{**span, 'quote': by_id[span['segmentId']][1]['text'][span['start']:span['end']]}
+                  for span in selection['ranges']]
+        return {**selection, 'ranges': ranges, 'chunkIds': chunk_ids, 'chunkRanges': chunk_ranges}, placement
 
     def source_note_create(self, source_id, payload):
         with self.lock:
@@ -1112,7 +1127,7 @@ class HostService:
                     raise WorkspaceError('note_bundle_changed', '这段原文已更新，可改存为整篇笔记')
                 if not self.reading_app.core.plan_belongs_to_version(source_id, chunk['planId'], reading_version=reading_version):
                     raise WorkspaceError('reading_version_changed', '小段属于另一阅读轮次。')
-                reference = self.core.reference({'sourceId': source_id, **chunk})
+                reference = self.core.reference({'sourceId': source_id, **chunk}, reading_version=reading_version)
                 anchor = {'sourceId': source_id, 'bundle': bundle, 'sourceLines': reference['sourceLines']}
                 if sentence is not None:
                     sentence = check_sentence(sentence, plan_id=chunk['planId'], chunk_id=chunk['chunkId'],
@@ -1155,7 +1170,7 @@ class HostService:
                 raise WorkspaceError('highlight_bundle_changed', '这段原文已更新，标注未保存')
             if not self.reading_app.core.plan_belongs_to_version(source_id, chunk['planId'], reading_version=reading_version):
                 raise WorkspaceError('reading_version_changed', '小段属于另一阅读轮次。')
-            reference = self.core.reference({'sourceId': source_id, **chunk})
+            reference = self.core.reference({'sourceId': source_id, **chunk}, reading_version=reading_version)
             locator = check_sentence({key: payload[key] for key in ('layer', 'range', 'quote')},
                 plan_id=chunk['planId'], chunk_id=chunk['chunkId'],
                 has_translation=bool(reference.get('translation')), code='highlight_invalid')
@@ -1280,18 +1295,22 @@ class HostService:
             if status and (status['ready'] or status['selected_ready']):
                 return
             request_id = 'upload-' + uuid.uuid4().hex
-            if status and status['status'] in ('failed', 'interrupted', 'cancelled'):
+            if status and status.get('resumable'):
                 self.resume_preparation(source_id, request_id=request_id)
             else:
                 self.prepare_reading(source_id, request_id=request_id)
-            worker = self.reading_workers.get(source_id)
+            reading_version = self.reading_app.core._reading_version(source_id)
 
         def wait_for_translation():
-            if worker:
+            while True:
+                with self.lock:
+                    result = self.reading_app.status(source_id, reading_version=reading_version) or {}
+                    if result.get('ready') or result.get('selected_ready'):
+                        return
+                    worker = self.reading_workers.get(source_id)
+                    if not worker or not worker.is_alive() or self.reading_worker_versions.get(source_id) != reading_version:
+                        raise ReadingPreparationError(result)
                 worker.join()
-            result = self.reading_app.status(source_id)
-            if not result or not (result['ready'] or result['selected_ready']):
-                raise WorkspaceError('translation_failed', '译文准备未完成，可重试未完成步骤。')
         return wait_for_translation
 
     def _processing_app(self):
@@ -2144,7 +2163,12 @@ class HostService:
                 reading_version = selected_version(state, source_id)
                 if payload.get('readingVersion', reading_version) != reading_version:
                     raise WorkspaceError('reading_version_changed', '此讨论属于另一阅读轮次。')
-                if pending_reset(state, source_id, reading_version):
+                preparation = self.reading_app.status(source_id, reading_version=reading_version)
+                prepared_translation = preparation and (preparation.get('segment_authority')
+                    or (preparation.get('check') or {}).get('blocking'))
+                if pending_reset(state, source_id, reading_version) or (preparation
+                        and ('readingVersion' in payload or prepared_translation)
+                        and not (preparation['selected_ready'] or (preparation['ready'] and not preparation['candidate']))):
                     raise WorkspaceError('reading_not_ready', '当前轮次仍在准备，请完成后再开始对话。')
                 reference_snapshot = self.core.reference(receipt) if receipt is not None else None
                 if receipt is not None and receipt.get('sourceId') != source_id:
@@ -2570,14 +2594,11 @@ class HostService:
                                           purpose='discussion' if discussion else 'business', selection=selection)
             with self.lock:
                 self.backend = backend
-            instructions = ("You are the FOCUS Source discussion assistant. Reply in the reader's language. "
-                            "Use the focus dynamic tool for bound Source evidence and Source Note candidates. "
-                            "Use runtime web tools for external supplementary evidence when needed. "
-                            "For every source-backed claim, call focus cite with an exact canonical Markdown quote and a line range or block IDs. "
-                            "Insert its returned [[e:ID]] marker immediately after the supported claim. Never invent markers. "
-                            "Cite validates location, not interpretation: distinguish assumptions and limitations. "
-                            "External web evidence uses normal linked citations, never source markers.\n" +
-                            self.discussion_app.method()) if discussion else self._instructions()
+            if discussion:
+                instructions = (Path(__file__).resolve().parent / 'prompts' / 'source_discussion.md').read_text(
+                    encoding='utf-8')
+            else:
+                instructions = self._instructions()
             turn_skills = ()
             resume_key = None
             self._phase('连接助手', 'sessionStart')

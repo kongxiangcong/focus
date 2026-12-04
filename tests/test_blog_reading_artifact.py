@@ -268,21 +268,37 @@ class DualArtifactTests(unittest.TestCase):
                 self.assertEqual(before, self._snapshot((self.workspace,)))
                 self.assertEqual([], runtime.calls)
 
-    def test_legacy_html_rerender_upgrades_only_on_explicit_action(self):
-        app, runtime, blog, bundle = self._legacy()
-        legacy = {p: p.read_bytes() for p in [blog / "value-analysis.md", blog / "evidence" / "implementation-notes.md", blog / "blog.md"]}
-        result = app.regenerate("Fixture-paper", artifact="html", request_id="render-v2", authorized_by="manual_trigger")
-        self.assertEqual("completed", result["outcome"]["status"])
-        self.assertEqual([], runtime.calls)
-        self.assertEqual(legacy, {p: p.read_bytes() for p in legacy})
-        metadata = json.loads((blog / "metadata.json").read_text(encoding="utf-8"))
-        self.assertEqual("article-blog-v2", metadata["method_version"])
-        self.assertEqual({"reading_blog", "html"}, set(metadata["artifacts"]))
-        self.assertNotIn("value_analysis_applicability", metadata)
-        document = (blog / "index.html").read_text(encoding="utf-8")
-        self.assertNotIn('role="tab"', document)
-        self.assertNotIn("value_analysis", document)
-        self.assertTrue(validate_blog_candidate(blog, bundle=bundle, require_html=True)["ok"])
+    def test_html_rerender_preserves_published_markdown_evidence_and_version_metadata(self):
+        app, runtime, blog, _ = self._legacy()
+        metadata_path = blog / "metadata.json"
+        legacy = json.loads(metadata_path.read_text(encoding="utf-8"))
+        legacy["verification_level"] = "historic"
+        (blog / "blog.md").write_text("# 历史带读博客\n\n原先发布的正文。\n", encoding="utf-8")
+        preserved_paths = ("value-analysis.md", "evidence/implementation-notes.md", "blog.md", "evidence/evidence-map.md")
+        preserved = {name: (blog / name).read_bytes() for name in preserved_paths}
+        current = json.loads(json.dumps(legacy))
+        current["method_version"] = "article-blog-v2"
+        current["artifacts"].pop("value_analysis")
+        current.pop("value_analysis_applicability")
+        current.pop("verification_level")
+
+        for published in (legacy, current):
+            version = published["method_version"]
+            with self.subTest(version=version):
+                metadata_path.write_text(json.dumps(published), encoding="utf-8")
+                result = app.regenerate("Fixture-paper", artifact="html", request_id=version, authorized_by="manual_trigger")
+                self.assertEqual("completed", result["outcome"]["status"], result["outcome"])
+                self.assertEqual([], runtime.calls)
+                self.assertEqual(preserved, {name: (blog / name).read_bytes() for name in preserved_paths})
+                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                self.assertEqual("completed", metadata["artifacts"]["html"]["status"])
+                metadata["artifacts"]["html"] = published["artifacts"]["html"]
+                metadata["updated_at"] = published["updated_at"]
+                self.assertEqual(published, metadata)
+                document = (blog / "index.html").read_text(encoding="utf-8")
+                self.assertIn("原先发布的正文", document)
+                self.assertNotIn('role="tab"', document)
+                self.assertNotIn("value_analysis", document)
 
     def test_legacy_regenerate_all_leaves_retired_files_untouched(self):
         app, runtime, blog, _ = self._legacy()
@@ -291,6 +307,9 @@ class DualArtifactTests(unittest.TestCase):
         self.assertEqual("completed", result["html"]["status"])
         self.assertEqual(["reading_blog"], runtime.calls)
         self.assertEqual(before, (blog / "value-analysis.md").read_bytes())
+        metadata = json.loads((blog / "metadata.json").read_text(encoding="utf-8"))
+        self.assertEqual("article-blog-v2", metadata["method_version"])
+        self.assertEqual({"reading_blog", "html"}, set(metadata["artifacts"]))
 
     def test_retired_target_is_rejected_without_mutation_or_runtime_calls(self):
         app, runtime, _, _ = self._legacy()

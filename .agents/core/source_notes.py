@@ -277,7 +277,8 @@ class SourceNotes:
         if sentence is not None:
             payload["sentence"] = sentence
         if selection is not None:
-            payload["selection"] = selection
+            payload["selection"] = ({**selection, 'ranges': [{key: value for key, value in span.items() if key != 'quote'}
+                    for span in selection['ranges']]} if selection['layer'] == 'translation' else selection)
         digest = _payload_identity(payload)
         with _LOCK, closing(self._connect(source_id, reading_version)) as db, db:
             db.execute("BEGIN IMMEDIATE")

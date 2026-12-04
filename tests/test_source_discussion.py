@@ -23,6 +23,7 @@ class CandidateRuntime:
         self.prompt = ""
 
     def open_session(self, resume_key, *, instructions, skills=()):
+        self.instructions = instructions
         return "discussion-thread"
 
     def start_turn(self, *, prompt, skills=()):
@@ -230,6 +231,9 @@ class DiscussionTests(unittest.TestCase):
         expected_scope = self.host.discussion_app.bind(source_id='fixture-paper',
             request_id='note-scope-positive', content='帮我记一下这个结论')
         self.assertTrue(expected_scope['saveIntent'])
+        for instruction in ('canonical `source_text`', '[[e:ID]]', 'external supplementary evidence',
+                            'a compact Source Note candidate', 'saved result'):
+            self.assertIn(instruction, self.runtime.instructions)
         self.assertIn('[Bound Source discussion scope]', self.runtime.prompt)
         for key, expected in [('sourceId', expected_scope['sourceId']),
                               ('bundle', expected_scope['bundle']),

@@ -35,7 +35,7 @@ class BilingualRuntime(ReadingRuntimeDouble):
                  .replace('Introduction', '引言')
                  .replace('Methods', '方法')
                  .replace('Data sources', '数据来源')
-                 .replace('Appendix\n--------', '附录概述。')
+                 .replace('Appendix\n--------', '附录\n--------')
                  .replace('Reading passage', '阅读段落')
                  .replace('with context to read.', '用来核对阅读位置。')}
                 for segment in segments]

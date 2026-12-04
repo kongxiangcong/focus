@@ -7,8 +7,8 @@ from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / '.agents'))
-from core.reading_workspace import (WorkspaceCore, WorkspaceError, validate_source_id, _identifier, _read_chunk_records,
-    _read_reading_record, _chunk_presentation, _source_bundle_at_version, _validate_parser_bundle, _needs_translation)
+from core.reading_workspace import (WorkspaceCore, WorkspaceError, validate_source_id, _identifier,
+                                    _read_chunk_records, _source_bundle_at_version)
 from core.source_library import SourceLibrary
 from core.source_provenance import SOURCE_ORIGINALS, bundle_fingerprint
 from core.source_notes import SourceNotes
@@ -237,20 +237,17 @@ class CoreBridge:
                 **({'bundleVersion': version} if (version := self.plan_bundle(c['source_id'], c['plan_id'])) is not None else {}),
                 'sourceLines': c['source_lines'], 'sourceOffset': c['source_offset'], 'blockIds': c['block_ids'],
                 'sourceMarkdown': c['source_text'], 'translation': c['translation'],
+                **({'translationProjection': c['translation_projection']} if 'translation_projection' in c else {}),
                 'images': [{'src': self._image_url(c['source_id'], i['path']),
                             'caption': i['caption']} for i in c['images']],
                 'relevantGlossary': c['relevant_glossary'], 'presentationStatus': c['status'].replace('_', '-')}
 
-    def reference(self, receipt):
+    def reference(self, receipt, *, reading_version=None):
         source = validate_source_id(receipt['sourceId'])
         plan, chunk_id = (_identifier(receipt[k], k) for k in ('planId', 'chunkId'))
         SourceLibrary(self.workspace).get(source)
         source_root = self.workspace / 'sources' / source
         root = source_root / 'reading' / 'plans' / plan
-        chunks = _read_chunk_records(root / 'chunks.jsonl')
-        chunk = next((c for c in chunks if c['chunk_id'] == chunk_id), None)
-        if chunk is None:
-            raise ValueError('引用段落不存在')
         provenance_path = root / 'provenance.json'
         if not provenance_path.is_file():
             raise ValueError('原版本引用不可定位')
@@ -258,14 +255,10 @@ class CoreBridge:
         if expected_bundle is None:
             raise ValueError('原版本引用不可定位')
         try:
-            bundle = _source_bundle_at_version(source_root, expected_bundle)
+            item = self.core.preparation_chunk(source_id=source, plan_id=plan, chunk_id=chunk_id,
+                bundle_version=expected_bundle, reading_version=reading_version)
         except WorkspaceError as exc:
             raise ValueError('原版本引用不可定位') from exc
-        metadata = _validate_parser_bundle(bundle)
-        record = _read_reading_record(root / 'records' / f'{chunk_id}.json', chunk_id)
-        item = _chunk_presentation(bundle, root, source_id=source, plan_id=plan,
-                                  chunk=chunk, reading_record=record, total=len(chunks))
-        item['status'] = 'source_ready' if not _needs_translation(metadata, chunk) else 'presented' if record['translation'] else 'translation_required'
         projected = self.project_chunk(item)
         projected['bundleVersion'] = expected_bundle
         return projected

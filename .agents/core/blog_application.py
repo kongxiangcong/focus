@@ -10,13 +10,13 @@ Parser Bundle or the reader's private reading assets.
 
 from __future__ import annotations
 
-import importlib.util
 import shutil
 import threading
 import uuid
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import blog_renderer
 from .article_blog import (
     ARTIFACT_FILES,
     DISPLAY_ARTIFACTS,
@@ -29,6 +29,7 @@ from .article_blog import (
     BlogCore,
     blog_root,
     blog_status,
+    check_html,
     read_blog_metadata,
     validate_blog_candidate,
 )
@@ -36,7 +37,6 @@ from .reading_workspace import WorkspaceError, _read_document, _write_document, 
 from .source_library import SourceLibrary
 
 
-BLOG_METHOD_DIRECTORY = "methods/article-blog"
 BLOG_AUTHORIZATIONS = ("manual_trigger", "ingestion_confirmation")
 
 RUN_IDLE = "idle"
@@ -52,7 +52,7 @@ STEP_FAILED = "failed"
 STEP_SKIPPED = "skipped"
 STEP_REJECTED = "rejected"
 
-#: Steps in execution order. `html` is wired by ticket 04.
+#: Steps in execution order.
 BLOG_STEPS = ("prepare", READING_BLOG, HTML)
 
 
@@ -75,21 +75,8 @@ class BlogRuntime(Protocol):
         artifact: str,
         bundle: Path,
         candidate: Path,
-        method_dir: Path,
         network: bool,
     ) -> dict[str, Any]: ...
-
-
-def _load_method_script(method_dir: Path):
-    script = method_dir / "scripts" / "article2blog.py"
-    if not script.is_file():
-        raise WorkspaceError("blog_method_missing", f"article-blog method pack is missing: {script}")
-    spec = importlib.util.spec_from_file_location("focus_article2blog_runtime", script)
-    if spec is None or spec.loader is None:
-        raise WorkspaceError("blog_method_missing", "article-blog method pack cannot be loaded")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 class BlogApplication:
@@ -101,7 +88,6 @@ class BlogApplication:
         *,
         runtime: BlogRuntime,
         writer_id: str,
-        method_dir: Path | None = None,
         network: bool = True,
     ):
         self.workspace = Path(workspace).resolve()
@@ -114,11 +100,6 @@ class BlogApplication:
         self.runtime = runtime
         self.writer_id = writer_id.strip()
         self.network = bool(network)
-        self.method_dir = (
-            Path(method_dir).resolve()
-            if method_dir is not None
-            else Path(__file__).resolve().parents[2] / BLOG_METHOD_DIRECTORY
-        )
         self.core = BlogCore(self.workspace)
         self._lock = threading.RLock()
         self._runs_path = self.workspace / "blog" / "runs.json"
@@ -257,7 +238,6 @@ class BlogApplication:
                 raise WorkspaceError('blog_cancelled', 'Blog generation was cancelled')
             if step["status"] == STEP_COMPLETED and blog_root(self.workspace, source_id).is_dir():
                 return
-            method = _load_method_script(self.method_dir)
             candidate = self._candidates / f"{source_id}-{uuid.uuid4().hex}"
             attempt = {"attempt_id": uuid.uuid4().hex, "status": "running", "commit_allowed": True}
             step["attempts"].append(attempt)
@@ -266,7 +246,7 @@ class BlogApplication:
             run["request_id"] = request_id
             self._save_run(run)
             try:
-                result = method._prepare_registered(self.workspace, source_id, candidate)
+                result = blog_renderer.prepare_registered(self.workspace, source_id, candidate)
                 if not isinstance(result, dict) or not result.get("ok"):
                     raise WorkspaceError("blog_candidate_invalid", "Blog Output skeleton could not be prepared")
             except Exception as exc:
@@ -292,14 +272,6 @@ class BlogApplication:
         else:
             target.mkdir(parents=True)
         return target
-
-    @staticmethod
-    def _validate_candidate(
-        candidate: Path, bundle: Path, *, require_html: bool = False
-    ) -> dict[str, Any]:
-        return validate_blog_candidate(
-            candidate, bundle=bundle, require_html=require_html
-        )
 
     def _record_warnings(self, source_id: str, warnings: list[str]) -> list[str]:
         """Warnings of one generation run accumulate across its steps."""
@@ -385,7 +357,6 @@ class BlogApplication:
                     artifact=artifact,
                     bundle=bundle,
                     candidate=candidate,
-                    method_dir=self.method_dir,
                     network=self.network,
                 )
             except BlogExternalError as exc:
@@ -416,7 +387,7 @@ class BlogApplication:
             failure = {"error_id": getattr(exc, "error_id", "blog_runtime_failed"), "message": str(exc)}
 
         if failure is None:
-            checked = self._validate_candidate(candidate, bundle)
+            checked = validate_blog_candidate(candidate, bundle=bundle)
             if not checked["ok"]:
                 failure = {"error_id": "blog_candidate_invalid", "errors": checked["errors"], "message": "; ".join(checked["errors"])}
                 warnings = list(checked["warnings"])
@@ -475,10 +446,10 @@ class BlogApplication:
         """Render index.html from the published Markdown.
 
         Rendering is derivation, not generation: it never rewrites the
-        Markdown file, and the published HTML is only replaced once the new
-        candidate has passed the shared validator.
+        Markdown file. Check the derived HTML independently of the prose rules
+        for newly generated Reading Blogs.
         """
-        _, bundle = self._source_bundle(source_id)
+        self._source_bundle(source_id)
         with self._lock:
             run = self._run(source_id)
             if run.get("status") == RUN_CANCELLED:
@@ -493,29 +464,28 @@ class BlogApplication:
             self._save_run(run)
 
         candidate = self._candidate_dir(source_id)
+        html_path = candidate / ARTIFACT_FILES[HTML]
         document: str | None = None
+        html_warnings: list[str] = []
         failure: dict[str, Any] | None = None
         try:
-            method = _load_method_script(self.method_dir)
-            result = method._render(candidate, embed_images=True, bundle=bundle)
+            html_path.unlink(missing_ok=True)
+            result = blog_renderer.render_html(candidate)
             if not isinstance(result, dict) or not result.get("ok"):
                 raise WorkspaceError("blog_render_failed", "index.html could not be rendered")
-            document = (candidate / ARTIFACT_FILES[HTML]).read_text(encoding="utf-8")
+            document = html_path.read_text(encoding="utf-8")
         except WorkspaceError as exc:
             failure = {"error_id": exc.error_id, "message": str(exc)}
         except Exception as exc:  # a renderer crash must not corrupt published assets
             failure = {"error_id": "blog_render_failed", "message": str(exc)}
 
-        checked: dict[str, Any] | None = None
-        if failure is None:
-            checked = self._validate_candidate(
-                candidate, bundle, require_html=True
-            )
-            if not checked["ok"]:
+        if document is not None:
+            errors, html_warnings = check_html(document)
+            if errors:
                 failure = {
                     "error_id": "blog_candidate_invalid",
-                    "errors": checked["errors"],
-                    "message": "; ".join(checked["errors"]),
+                    "errors": errors,
+                    "message": "; ".join(errors),
                 }
 
         with self._lock:
@@ -548,14 +518,15 @@ class BlogApplication:
                 )
                 return {"status": "failed", **failure}
 
-            merged = self._record_warnings(source_id, list(checked["warnings"]))
+            published_warnings = self._metadata(source_id).get("warnings", [])
+            merged = self._record_warnings(source_id, published_warnings + html_warnings)
             self.core.commit(
                 source_id=source_id,
                 files={ARTIFACT_FILES[HTML]: document},
                 statuses={HTML: STATUS_COMPLETED},
                 writer_id=self.writer_id,
                 request_id=request_id + ":html:" + attempt_id,
-                warnings=merged,
+                warnings=merged if html_warnings else None,
             )
             shutil.rmtree(candidate, ignore_errors=True)
             self._close_attempt(

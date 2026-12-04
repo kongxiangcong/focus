@@ -2,11 +2,24 @@ import { describe, expect, it } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import type { ReadingDocument, ValidatedAnswerEvidence } from "@focus/reader-contracts";
 import { projectEvidence } from "./source-evidence";
+import { locatePaperEvidence } from "./paper-evidence";
 import { MarkdownContent } from "./MarkdownContent";
 import { citedMarkdown, messageEvidence } from "./source-evidence";
 
 const document: ReadingDocument = { sourceId: "paper", bundleVersion: "v1", title: "Paper", markdown: "# Paper\n\nAn alias keeps order.\n\nAn alias keeps order.\n\n| Value |\n| --- |\n| 42 |", lineCount: 9 };
 const evidence: ValidatedAnswerEvidence = { evidenceId: "a".repeat(24), sourceId: "paper", bundleVersion: "v1", messageId: "answer", discussionId: "discussion", answerRevision: "rev", displayNumber: 1, sourceLines: [5, 5], quote: { exact: "alias keeps order", prefix: "", suffix: "" }, relation: "supports" };
+
+it("locates a repaired Segment by its original quotation after Plan resplit and version selection", () => {
+  const start = document.markdown.lastIndexOf("An alias"), end = start + "An alias keeps order.".length;
+  const segment = { id: `md-${start}-${end}`, text: "更正后的别名保持顺序。", blockIds: ["md-5"],
+    sourceLines: [5, 5] as const, sourceOffsets: [start, end] as const, granularity: "block" as const };
+  const historical: ReadingDocument = { ...document, readingVersion: 1, readingPlan: { planId: "new", chunks: [
+    { chunkId: "left", sourceOffsets: [0, start + 3] }, { chunkId: "right", sourceOffsets: [start + 3, document.markdown.length] },
+  ] }, translation: { readingVersion: 1, status: "ready", bundleVersion: "v1", planId: "new", segments: [segment], chunks: [] } };
+  expect(locatePaperEvidence(historical, projectEvidence(historical, [evidence])[0]).segmentIds).toEqual([segment.id]);
+  const otherBundle = { ...historical, readingVersion: 2, bundleVersion: "v2" };
+  expect(locatePaperEvidence(otherBundle, projectEvidence(otherBundle, [evidence])[0]).segmentIds).toEqual([]);
+});
 describe("source evidence rendering boundary", () => {
   it("uses source lines to disambiguate identical visible sentences", () => {
     const result = projectEvidence(document, [evidence]);

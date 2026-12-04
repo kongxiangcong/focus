@@ -11,7 +11,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from test_stage4_reading import PlanningRuntime, enter_body
+from test_stage4_reading import PlanningRuntime, enter_body, with_structure
 from core.library_import import import_markdown
 from core.workspace_lifecycle import create_workspace
 from host.server import Server
@@ -19,6 +19,14 @@ from host.workbench import Workbench
 
 
 class BilingualNotesRuntime(PlanningRuntime):
+    def plan(self, **kwargs):
+        original = super().plan(**kwargs)
+        if self.calls.count('plan') == 1:
+            return original
+        return with_structure({'chunks': [
+            {'section_path': ['Shared notes'], 'source_lines': [1, 2], 'images': []},
+            {'section_path': ['Shared notes'], 'source_lines': [3, 4], 'images': []}], 'glossary': []})
+
     def translate_document(self, *, segments, **kwargs):
         translations = {'# Shared notes': '# 双语笔记',
                         'Repeat and **repeat😀**': '重复以及**重复😀**',
