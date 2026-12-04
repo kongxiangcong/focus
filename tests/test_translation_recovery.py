@@ -162,7 +162,10 @@ class TranslationCommitTests(unittest.TestCase):
     def test_record_only_damage_without_a_full_baseline_regenerates_only_that_range(self):
         self.check_record_only_damage(missing_document=True)
 
-    def check_record_only_damage(self, *, missing_document=False):
+    def test_invalid_certified_record_recovers_in_the_same_reading_plan(self):
+        self.check_record_only_damage(certified=True)
+
+    def check_record_only_damage(self, *, missing_document=False, certified=False):
         fixture = reading_fixture.ReadingFixture()
         fixture.setUp()
         self.addCleanup(fixture.tearDown)
@@ -181,11 +184,13 @@ class TranslationCommitTests(unittest.TestCase):
                 return {'passed': True, 'issues': {}, 'coverage': [chunk['chunk_id'] for chunk in chunks]}
 
         runtime = Runtime()
+        runtime.seed = not certified
         host = HostService(workspace, fixture.root / 'host', reading_runtime=runtime)
         try:
             host.prepare_reading(source_id, request_id='seed-record-only-damage')
             host.reading_workers[source_id].join(5)
-            self.assertEqual('failed', host.snapshot()['preparations'][source_id]['status'])
+            old = host.snapshot()['preparations'][source_id]
+            self.assertEqual('ready' if certified else 'failed', old['status'])
         finally:
             host.close()
         path = root / 'plans/plan-001/records/chunk-002.json'
@@ -197,12 +202,16 @@ class TranslationCommitTests(unittest.TestCase):
         if missing_document:
             (root / 'translations/1.json').unlink()
         runtime.seed = False
+        runtime.checked.clear()
         host = HostService(workspace, fixture.root / 'host', reading_runtime=runtime)
         try:
+            if certified:
+                self.assertEqual('commit_conflict', host.snapshot()['preparations'][source_id]['status'])
             host.resume_preparation(source_id, request_id='repair-record-only-damage')
             host.reading_workers[source_id].join(5)
             result = host.source_document(source_id)['translation']
             self.assertEqual('ready', result['status'])
+            self.assertEqual(old['plan_id'], result['planId'])
             current = result['chunks'][1]['text']
             if missing_document:
                 self.assertEqual(trusted, current.split('已复核的局部译文。')[0].rstrip())

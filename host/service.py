@@ -420,7 +420,7 @@ class HostService:
             if preparation:
                 preparations[source_id] = {key: preparation.get(key) for key in
                     ('source_id', 'status', 'step', 'total', 'completed', 'ready', 'error', 'plan_id', 'run_id', 'attempt',
-                     'glossary_revision', 'reading_version', 'diagnostics',
+                     'glossary_revision', 'reading_version', 'diagnostics', 'resumable',
                      'selected_plan_id', 'selected_ready', 'candidate')}
                 projected = preparations[source_id]
                 if preparation.get('document_batch') and preparation['step'] == 'document':
@@ -881,7 +881,7 @@ class HostService:
             worker = self.reading_workers.get(source_id)
             if worker and worker.is_alive():
                 preparation = self.reading_app.status(source_id)
-                if not preparation or preparation['status'] not in ('failed', 'cancelled', 'interrupted'):
+                if not preparation or not preparation.get('resumable'):
                     return self.snapshot()
             run = self.reading_app.resume(source_id, request_id=request_id)
             self._start_reading_worker(source_id, run)
@@ -1282,7 +1282,7 @@ class HostService:
             if status and (status['ready'] or status['selected_ready']):
                 return
             request_id = 'upload-' + uuid.uuid4().hex
-            if status and status['status'] in ('failed', 'interrupted', 'cancelled'):
+            if status and status.get('resumable'):
                 self.resume_preparation(source_id, request_id=request_id)
             else:
                 self.prepare_reading(source_id, request_id=request_id)

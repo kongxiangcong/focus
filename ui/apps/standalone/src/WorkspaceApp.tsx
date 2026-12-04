@@ -398,7 +398,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   }
   async function retryPreparation(sourceId: string) {
     const prepared = view?.preparations?.[sourceId];
-    if (prepared && ["failed", "cancelled", "interrupted"].includes(prepared.status) && host.resumePreparation) {
+    if (prepared && (prepared.resumable ?? ["failed", "cancelled", "interrupted"].includes(prepared.status)) && host.resumePreparation) {
       await operate("准备阅读", () => identified(`resume:${sourceId}`, id => host.resumePreparation!(sourceId, id)));
     } else if (host.replanSource) {
       await operate("准备阅读", () => identified(`replan:${sourceId}`, id => host.replanSource!(sourceId, id)));

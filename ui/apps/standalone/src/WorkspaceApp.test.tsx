@@ -1387,3 +1387,17 @@ it("gates both reading modes on the selected reading version", async () => {
   fireEvent.click(conversation);
   expect(await screen.findByText("The prior version's original.")).toBeVisible();
 });
+
+it("resumes recoverable certification conflicts from the source details", async () => {
+  const failed = failedPreparationWindow();
+  const initial: ReadingWindow = { ...failed, preparations: { "a-paper": { ...failed.preparations!["a-paper"],
+    status: "commit_conflict", timed_out: false, resumable: true, error: "已准备的阅读内容发生变化，请重试。" } } };
+  const { host } = setup([], initial, {
+    resumePreparation: vi.fn(async () => readerSuccess(initial)),
+    replanSource: vi.fn(async () => readerSuccess(initial)),
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "A Paper" }));
+  fireEvent.click(within(screen.getByLabelText("来源详情")).getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(host.resumePreparation).toHaveBeenCalledWith("a-paper", expect.any(String)));
+  expect(host.replanSource).not.toHaveBeenCalled();
+});

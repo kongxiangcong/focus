@@ -253,11 +253,13 @@ class ReadingCore:
             progress = self._plan_status(source_id, run["plan_id"], bundle=run["bundle"]) if run["plan_id"] else {
                 "total": 0, "completed": 0, "pending": []}
             ready = run["status"] == "ready" and self._check_valid(source_id, run)
+            resumable = run['status'] in ('failed', 'cancelled', 'interrupted')
             if run["status"] == "ready" and not ready:
+                resumable = self._plan_revisions_match(source_id, run)
                 run = {**run, "status": "commit_conflict", "error": "已准备的阅读内容发生变化，请重试。"}
             run.pop('repair_ledger', None)
             return {**run, **progress, 'diagnostics': preparation_diagnostics(run),
-                    "ready": ready,
+                    "ready": ready, 'resumable': resumable,
                     "selected_plan_id": selected_id, "selected_ready": selected_ready,
                     "candidate": bool(selected_id and run["plan_id"] != selected_id)}
 
@@ -811,11 +813,15 @@ class ReadingCore:
                 return False
         return True
 
+    def _plan_revisions_match(self, source_id, run):
+        root = self._root(source_id) / 'reading' / 'plans' / run['plan_id']
+        return (run.get('plan_revision') == _digest(_read_chunk_records(root / 'chunks.jsonl'))
+                and run.get('glossary_revision') == _digest(_read_glossary(root / 'glossary.tsv'))
+                and (not run.get('structure_revision') or ((root / 'structure.json').is_file()
+                    and run['structure_revision'] == _digest(_read_document(root / 'structure.json')))))
+
     def _check_valid(self, source_id: str, run: dict) -> bool:
-        root = self._root(source_id) / "reading" / "plans" / run["plan_id"]
-        if run.get("plan_revision") != _digest(_read_chunk_records(root / "chunks.jsonl")):
-            return False
-        if run.get("glossary_revision") != _digest(_read_glossary(root / "glossary.tsv")):
+        if not self._plan_revisions_match(source_id, run):
             return False
         return bool(not any(run.get(key) for key in ('translation_commit', 'document_repairs',
                                                      'recovery_candidates', 'recovery_missing'))
@@ -838,7 +844,9 @@ class ReadingCore:
                 if self._request_input(run["requests"][request_id]) != request_payload:
                     raise WorkspaceError("reading_request_reused", "Request ID has different reading input")
                 return run
-            if run is None or run["status"] not in ("failed", "cancelled", "interrupted"):
+            if run is None or (run['status'] not in ('failed', 'cancelled', 'interrupted')
+                    and not (run['status'] == 'ready' and self._plan_revisions_match(source_id, run)
+                             and not self._check_valid(source_id, run))):
                 raise WorkspaceError("reading_resume_invalid", "No interrupted preparation")
             from .workspace_lifecycle import writer_authorized
             if not writer_authorized(self.workspace, self.writer_id, run["writer_id"]):
@@ -1152,6 +1160,8 @@ class ReadingCore:
         document = self._source_translation(source_id, run['bundle'], run['reading_version'])
         asset = document.load()
         full_revision = self._document_revision(document, asset)
+        if intent['document_baseline']:
+            run['mapped_translation'] = True
         candidate = intent['candidate']
         scope = ('source_id', 'bundle', 'reading_version', 'plan_id')
         conflict = (any(intent[key] != run[key] for key in scope) or intent['source_lines'] != chunk['source_lines']
