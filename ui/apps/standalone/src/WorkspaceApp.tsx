@@ -408,16 +408,15 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
     const prepared = view?.preparations?.[sourceId];
     return prepared?.document_batch && prepared.status === "running" ? preparationText(prepared) : preparationStepText(stage);
   }
-  function preparationNotice(sourceId: string) {
+  function preparationNotice(sourceId: string, showFindings = false) {
     const prepared = view?.preparations?.[sourceId];
-    if (!prepared || preparationHidden(sourceId)) return null;
-    if (prepared.ready) return <PreparationFindings findings={prepared.diagnostics} />;
+    if (!prepared || prepared.ready || preparationHidden(sourceId)) return null;
     return <section className="preparation-notice" data-workspace-status="warning" aria-label="准备阅读状态">
       <div className="preparation-notice-heading">
         <p role="status"><StatusIcon status="warning" />{preparationText(prepared)}</p>
         {preparationFailed(sourceId) && prepared.attempt && host.dismissPreparation && <button className="preparation-dismiss" aria-label="关闭准备阅读提示" title="关闭这次状态提示" onClick={() => void dismissPreparation(sourceId)}>×</button>}
       </div>
-      <PreparationFindings findings={prepared.diagnostics} />
+      {showFindings && <PreparationFindings findings={prepared.diagnostics} />}
       {preparationFailed(sourceId) && (host.resumePreparation || host.replanSource) && <button disabled={!!busy || active} onClick={() => void retryPreparation(sourceId)}>{prepared.document_batch?.completed ? "从断点重试" : "重试"}</button>}
     </section>;
   }
@@ -688,6 +687,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   }
   const uploadDisabled = !!busy || active || !host.stageIngestion || !host.startBatch;
   const batchStatusText = { confirmed: "待处理", running: "处理中", paused: "已暂停", completed: "完成", partial: "部分完成" };
+  const parserStatusText: Record<string, string> = { queued: "排队中", running: "解析中", done: "解析完成", failed: "解析失败" };
   const itemStatusText = { queued: "待处理", processing: "处理中", completed: "完成", partial: "部分完成", failed: "失败", cancelled: "已取消", deleted: "来源已删除" };
   const statusText: Record<IngestionItem["status"], string> = {
     awaiting_confirmation: "待确认", confirmed: "已确认，等待开始", processing: "处理中", status_check_required: "远端状态待核对",
@@ -759,12 +759,9 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
     return () => window.removeEventListener("keydown", exit);
   }, [readingFullscreen]);
   useEffect(() => { if (route !== "/reading") setReadingFullscreen(false); }, [route]);
-  const readingResetAction = route === "/reading" && view?.source.sourceId && <div className={`workspace-reading-actions${readingFullscreen ? " reading-reset-fullscreen" : ""}`}>
-    {host.listReadingVersions && <button type="button" className="workspace-task-toggle" disabled={!!busy}
-      onClick={() => openManagement("source", view.source.sourceId, view.source.title)}>管理来源</button>}
-    {host.resetSourceReading && <button type="button" className="workspace-task-toggle"
-      disabled={!!busy || active || view.clearBusySources?.includes(view.source.sourceId)}
-      onClick={event => requestReadingReset(view.source.sourceId, event.currentTarget)}>重新阅读</button>}
+  const readingManagement = route === "/reading" && view?.source.sourceId && host.listReadingVersions && <div className={`workspace-reading-actions${readingFullscreen ? " reading-reset-fullscreen" : ""}`}>
+    <button type="button" className="workspace-task-toggle" disabled={!!busy}
+      onClick={() => openManagement("source", view.source.sourceId, view.source.title)}>管理来源</button>
   </div>;
   return <div className="workspace-app" data-route={route} data-nav-collapsed={navCollapsed} data-reading-fullscreen={route === "/reading" && readingFullscreen} style={{ "--reader-body-font": readingFontFamily(readingFont) } as CSSProperties}>
     <NavigationResize enabled={!navCollapsed && !(route === "/reading" && readingFullscreen)} />
@@ -806,19 +803,19 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
       <div className={route === "/library" ? "workspace-toolbar library-toolbar" : "workspace-toolbar"}>
         {route === "/reading" ? <div className="reading-library-picker"><div className="reading-mode-picker" data-branch-open={readingBranchOpen} ref={setPickerSlot} /><span className="workspace-reading-title" title={view?.source.title}>{view?.source.title || "阅读"}</span></div> : route === "/library" ? <LibraryToolbar {...{ selectedTopic, topic, filtered, topics, unfiledCount, setTopic, libraryView, setLibraryView, setMoreSource, query, setQuery }} /> : <h1>设置</h1>}
         <div className="workspace-header-actions">
-          {!readingFullscreen && readingResetAction}
+          {!readingFullscreen && readingManagement}
           <section className="workspace-status" aria-label="当前工作">
-            <span className="workspace-sr-only" role="status">{connectionLost ? "连接中断，正在恢复" : !view ? "正在连接" : primaryWork ? `${workLabel(primaryWork)} · ${runningWork.length} 项进行中` : attention.length ? `${attention.length} 项需查看` : "当前无工作"}{primaryWork && attention.length > 0 ? ` · ${attention.length} 项需查看` : ""}</span>
-            <button className="workspace-task-toggle" aria-label="任务详情" aria-controls="workspace-tasks" aria-expanded={taskDetails} onClick={() => setTaskDetails(!taskDetails)}>
+            <span className={connectionLost ? "workspace-connection-error" : "workspace-sr-only"} id="workspace-task-summary" role="status">{connectionLost ? "连接中断，正在恢复" : !view ? "正在连接" : primaryWork ? `${workLabel(primaryWork)} · ${runningWork.length} 项进行中` : attention.length ? `${attention.length} 项需查看` : "当前无工作"}{primaryWork && attention.length > 0 ? ` · ${attention.length} 项需查看` : ""}</span>
+            <button className="workspace-task-toggle" aria-label="任务详情" aria-describedby="workspace-task-summary" aria-controls="workspace-tasks" aria-expanded={taskDetails} onClick={() => setTaskDetails(!taskDetails)}>
               <span className="workspace-status-dot" data-active={runningWork.length > 0} data-attention={connectionLost || attention.length > 0} aria-hidden="true" />
-              <span>{connectionLost ? "连接中断" : !view ? "连接中" : runningWork.length ? `${runningWork.length} 项进行中` : attention.length ? `${attention.length} 项需查看` : "任务"}</span>
+              <span>任务</span>
               <svg className="workspace-chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </button>
           </section>
           {route === "/library" && <button className="workspace-primary" disabled={uploadDisabled} onClick={() => chooseUpload()}>上传</button>}
         </div>
       </div>
-      {(taskDetails || taskVisited) && <div ref={taskFrame} className="workspace-task-frame" id="workspace-tasks" role="region" aria-label="任务框" data-open={taskDetails} aria-hidden={!taskDetails} inert={!taskDetails} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setTaskDetails(false); document.querySelector<HTMLButtonElement>(".workspace-task-toggle")?.focus(); } }}>
+      {(taskDetails || taskVisited) && <div ref={taskFrame} className="workspace-task-frame" id="workspace-tasks" role="region" aria-label="任务框" data-open={taskDetails} aria-hidden={!taskDetails} inert={!taskDetails} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setTaskDetails(false); document.querySelector<HTMLButtonElement>('[aria-controls="workspace-tasks"]')?.focus(); } }}>
         <div className="workspace-task-actions"><span>任务状态</span><button className="workspace-danger-action" disabled={!!busy || !host.clearFinishedStatuses || !view?.clearableStatusTokens?.length} onClick={() => void clearStatuses()}>全部清空</button></div>
         <small>清空已结束的失败提示，保留仍需操作的任务。</small>
         {taskWork.length === 0 && taskBatches.length === 0 && taskInbox.length === 0 && <p>没有进行中或待处理的任务。</p>}
@@ -841,7 +838,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
         {batch.items.map(item => <div className="library-inbox-item" data-task-item-id={item.itemId} tabIndex={-1} data-status={item.ingestionStatus === "failed" ? "failed" : item.status} key={item.itemId}>
           <strong>{item.fileName}</strong><span>{itemStatusText[item.status]}</span>{item.sourceTitle && <small>{item.sourceTitle}</small>}
           <small>{item.status === "deleted" ? "原处理授权已失效" : item.ingestionStatus === "completed" ? "解析完成" : "解析：" + (statusText[item.ingestionStatus as IngestionItem["status"]] ?? "待处理")}{item.blog ? " · 博客：" + ({ running: "生成中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" }[item.blog.runStatus ?? ""] ?? "待生成") : ""}</small>
-          {item.parserBackend && <small>{item.parserBackend === "local-mineru" ? "本地 MinerU" : "远端 MinerU API"}{item.selectionReason ? ` · ${item.selectionReason}` : ""}{item.parserProgress?.status ? ` · ${item.parserProgress.status === "queued" ? "排队中" : "解析中"}` : ""}{typeof item.parserProgress?.percent === "number" ? ` · ${Math.round(item.parserProgress.percent)}%` : ""}</small>}
+          {item.parserBackend && <small>{item.parserBackend === "local-mineru" ? "本地 MinerU" : "远端 MinerU API"}{item.selectionReason ? ` · ${item.selectionReason}` : ""}{item.parserProgress?.status ? ` · ${parserStatusText[item.parserProgress.status] ?? item.parserProgress.status}` : ""}{typeof item.parserProgress?.percent === "number" ? ` · ${Math.round(item.parserProgress.percent)}%` : ""}</small>}
           {item.error && <p>{item.error.message}</p>}
           <PreparationFindings findings={item.error?.diagnostics} />
           {item.status === "processing" && <button disabled={!!busy || !host.controlBatch} onClick={() => void controlBatch(batch.batchId, "cancel-item", item.itemId)}>取消此项</button>}
@@ -856,7 +853,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
       </article></details>)}</section>}
       {taskInbox.length > 0 && <section className="library-inbox" aria-label="Inbox"><div className="library-inbox-heading"><h2>单项上传</h2><button disabled={!!busy} onClick={() => void refresh()}>刷新状态</button></div>{taskInbox.map(item => <article key={item.itemId} className="library-inbox-item" data-task-item-id={item.itemId} tabIndex={-1} data-status={item.status}>
         <div><strong>{item.fileName}</strong><span>{statusText[item.status]}</span>{item.sourceTitle && <small>{item.sourceTitle}</small>}<small>{item.topicTitle ?? topics.find(t => t.topicId === item.topicId)?.title ?? "不关联专题"}</small></div>
-        {item.parserBackend && <p role="status">{item.parserBackend === "local-mineru" ? "本地 MinerU" : "远端 MinerU API"}{item.selectionReason ? ` · ${item.selectionReason}` : ""}{item.parserProgress?.status ? ` · ${item.parserProgress.status === "queued" ? "排队中" : item.parserProgress.status === "running" ? "解析中" : item.parserProgress.status}` : ""}{typeof item.parserProgress?.percent === "number" ? ` · ${Math.round(item.parserProgress.percent)}%` : ""}</p>}
+        {item.parserBackend && <p role="status">{item.parserBackend === "local-mineru" ? "本地 MinerU" : "远端 MinerU API"}{item.selectionReason ? ` · ${item.selectionReason}` : ""}{item.parserProgress?.status ? ` · ${parserStatusText[item.parserProgress.status] ?? item.parserProgress.status}` : ""}{typeof item.parserProgress?.percent === "number" ? ` · ${Math.round(item.parserProgress.percent)}%` : ""}</p>}
         {item.status === "awaiting_confirmation" && <div className="inbox-confirmation"><p>PDF 由服务器自动选择本地 MinerU 或远端 MinerU API。HTML 和 Markdown 在本地解析。</p>
           <button className="workspace-primary" disabled={!!busy} onClick={() => void confirmAndStart(item)}>{view?.unifiedPreparation ? "上传并准备阅读" : ingestionFormat(item.fileName) === "Markdown" ? "导入 Markdown" : "开始解析并生成博客"}</button></div>}
         {item.status === "processing" && <button disabled={!!busy || !host.cancelIngestion} onClick={() => host.cancelIngestion && void ingest("取消", () => host.cancelIngestion!(item.itemId))}>取消</button>}
@@ -884,7 +881,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
       {!uploadOpen && error && <div className="workspace-error" data-workspace-status="danger" role="alert"><StatusIcon status="danger" />{error}<button onClick={() => { setError(""); if (retryAction) retryAction(); else void refresh(); }}>{retryAction ? "重试此操作" : "刷新状态"}</button></div>}
       {!error && notice && <div className="workspace-notice" data-workspace-status="warning" role="status"><StatusIcon status="warning" />{notice}<button onClick={() => setNotice("")}>关闭</button></div>}
     </header>
-    {readingFullscreen && readingResetAction}
+    {readingFullscreen && readingManagement}
     {route === "/reading" && readingFullscreen && <button type="button" className="reading-fullscreen-exit"
       aria-label="关闭全屏模式" title="退出全屏" onClick={() => setReadingFullscreen(false)}>×</button>}
     <div className="workspace-reading" hidden={route !== "/reading"}>

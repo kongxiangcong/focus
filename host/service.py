@@ -2164,15 +2164,17 @@ class HostService:
                 if payload.get('readingVersion', reading_version) != reading_version:
                     raise WorkspaceError('reading_version_changed', '此讨论属于另一阅读轮次。')
                 preparation = self.reading_app.status(source_id, reading_version=reading_version)
+                if receipt is not None and receipt.get('sourceId') != source_id:
+                    raise ValueError('引用段落不属于当前讨论材料。')
+                reference_snapshot = self.core.reference(receipt) if receipt is not None else None
+                archived_reference = (reference_snapshot and preparation and preparation['status'] == 'bundle_changed'
+                                      and reference_snapshot['bundleVersion'] == preparation['bundle'])
                 prepared_translation = preparation and (preparation.get('segment_authority')
                     or (preparation.get('check') or {}).get('blocking'))
                 if pending_reset(state, source_id, reading_version) or (preparation
-                        and ('readingVersion' in payload or prepared_translation)
+                        and not archived_reference and ('readingVersion' in payload or prepared_translation)
                         and not (preparation['selected_ready'] or (preparation['ready'] and not preparation['candidate']))):
                     raise WorkspaceError('reading_not_ready', '当前轮次仍在准备，请完成后再开始对话。')
-                reference_snapshot = self.core.reference(receipt) if receipt is not None else None
-                if receipt is not None and receipt.get('sourceId') != source_id:
-                    raise ValueError('引用段落不属于当前讨论材料。')
                 discussion = self.discussion_app.bind(source_id=source_id, request_id=request_id,
                                                       content=payload.get('content', ''),
                                                       reading_version=reading_version,
@@ -3046,7 +3048,7 @@ class HostService:
                 self.stream_messages[message['messageId']] = message
                 # Preserve existing durability: every applied fragment is saved.
                 # Reading receipts are business changes, never token side effects.
-                self.store.save()
+                self.store.save_stream_message(message)
                 self.generation += 1
                 self.condition.notify_all()
             else:

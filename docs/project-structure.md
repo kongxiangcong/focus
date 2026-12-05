@@ -10,7 +10,7 @@
   -> host/service.py           HostService：任务、状态、单写者约束
   -> host/core_bridge.py       进程内调用确定性 Core
   -> .agents/core/             来源库、阅读计划、Cursor、笔记、讨论、入库
-  -> host/backends/            Codex / DeepSeek Runtime 适配
+  -> host/backends/            Codex / DeepSeek / Antigravity / Cursor 后端适配
 ```
 
 前端是独立的 `ui/` 工作区：`reader-ui` 提供组件与样式，`standalone` 提供入口与 Host 适配器。构建产物落在 `ui/apps/standalone/dist/`，由 Host 直接托管。
@@ -24,7 +24,7 @@
 | `.agents/skills/` | 仍在使用的 Agent skill | `article-parser` 为解析入口；其余为设计/动效参考包 |
 | `host/prompts/` | 带读博客与来源讨论的固定指令 | Web Host 按模块路径加载，DSH 共用博客指令 |
 | `.agents/core/assets/katex/` | 离线公式渲染所需的 CSS、JS 和字体 | Core 生成单文件博客 HTML 时内嵌 |
-| `ui/` | pnpm 工作区：`packages/reader-ui`、`packages/reader-contracts`、`apps/standalone` | 依赖方向固定为 Host → Adapter → ReaderHost → Reader UI |
+| `ui/` | pnpm 工作区：`packages/reader-ui`、`packages/reader-contracts`、`packages/answer-visual`、`apps/standalone` | 依赖方向固定为 Host → Adapter → ReaderHost → Reader UI |
 | `integrations/` | DSH 插件（`dsh-focus`）与 Linux 启动脚本 | 可选集成，不属于网页主路径 |
 | `tests/` | Python Core/Host 测试、浏览器验收脚本、`probes/` 探针 | 见“测试”一节 |
 | `docs/` | 规范、ADR、设计与验收记录 | 入口见“文档入口” |
@@ -38,8 +38,8 @@
 | `knowledge-base/` | 用户阅读数据（来源、专题、笔记、讨论） | 唯一需要备份的数据；不要删除 |
 | `workspace/` | 旧格式数据目录 | 新版本不读取，确认无用后可自行清理 |
 | `ui/apps/standalone/dist/` | 前端构建产物，Host 的静态入口 | `pnpm reader:build` 生成；改前端后必须重新构建 |
-| `tmp/` | 测试临时工作区（`tmp/test-runs/`） | 可随时清空，测试会自动重建 |
-| `.scratch/` 未跟踪部分 | 本地截图、日志与运行证据 | 可清理；已跟踪的 101 个文件不受影响 |
+| `tmp/` | 测试临时工作区（`tmp/test-runs/`）、本地脚本、日志与验收副本 | 已结束的测试夹具可清理；其他文件按用途确认 |
+| `.scratch/` 未跟踪部分 | 本地截图、日志与运行证据 | 按用途核对后清理；用 `git ls-files .scratch` 查看已入库材料 |
 | `.focus-runtime/` | 下载的 Runtime（Codex 等） | 删除后需重新准备，通常保留 |
 | `.focus-host-*/` | 按工作区隔离的 Host 数据库 | 含讨论恢复信息，通常保留 |
 | `.venv/`、`node_modules/` | 依赖 | 由部署步骤生成 |

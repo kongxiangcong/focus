@@ -85,6 +85,19 @@ def _issue(value, chunk, proposed):
     return severity, issue
 
 
+def saved_quality_findings(check, *, chunk_id=None):
+    """Read both historical text opinions and current structured findings."""
+    for severity in SEVERITIES:
+        group = 'issues' if severity == 'blocking' and 'blocking' not in check else severity
+        for key, items in check.get(group, {}).items():
+            if chunk_id is not None and key != chunk_id:
+                continue
+            for item in items if isinstance(items, list) else [items]:
+                if isinstance(item, str):
+                    item = {'category': _legacy_category(item), 'message': item, 'source_lines': None}
+                yield severity, key, item
+
+
 def quality_report(groups, coverage):
     blocking = groups['blocking']
     return {**groups, 'coverage': coverage, 'passed': not blocking,

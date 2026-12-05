@@ -73,6 +73,11 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(calls, self.runtime.calls)
 
     def test_web_batch_parses_next_paper_during_blog_generation(self):
+        from test_unified_preparation import PausedReading
+        reading = PausedReading()
+        reading.continue_context.set()
+        reading.continue_check.set()
+        self.host.reading_app.runtime = reading
         parse = self.host.ingestion.parser.parse
         second_started = threading.Event()
         finish_parse = threading.Event()
@@ -98,6 +103,7 @@ class BatchTests(unittest.TestCase):
         finally:
             finish_parse.set()
             self.runtime.release.set()
+        self.wait_batch('completed')
 
     def test_common_auth_failure_pauses_remaining_items(self):
         def fail(*args, **kwargs):

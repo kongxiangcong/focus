@@ -109,6 +109,9 @@ class RepositoryBoundaryTests(unittest.TestCase):
                 if path.relative_to(ROOT).as_posix() in {
                     ".agents/core/article_blog.py",
                     ".agents/core/reading_application.py",
+                    # Reading backups and historical PDF links verify the original bytes.
+                    ".agents/core/reading_versions.py",
+                    "tests/test_source_reading_http.py",
                     # Local and cloud MinerU evidence binds Bundle bytes.
                     ".agents/core/source_provenance.py",
                     # Evidence IDs bind the accepted quote to its discussion request.

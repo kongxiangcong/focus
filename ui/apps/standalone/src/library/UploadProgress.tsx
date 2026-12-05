@@ -25,7 +25,8 @@ export function UploadProgress({ item, blog }: { item?: Item; blog?: BlogStatus 
     label = "正在生成博客";
     active = true;
   } else if (blog?.artifacts?.html?.status === "completed") {
-    label = "博客已完成";
+    // A finished blog is the normal state; it does not deserve a line in the list.
+    return null;
   } else if (blog?.error || ["failed", "cancelled", "interrupted"].includes(blog?.runStatus ?? "") ||
              item && ["failed", "partial", "cancelled"].includes(item.status)) {
     label = "博客生成未完成";

@@ -106,7 +106,7 @@ class WebHostTests(unittest.TestCase):
         ProtocolDouble.instances = []
         ProtocolDouble.mode = 'answer'
         # Patch the seam below the adapter, so the real CodexBackend does the translating.
-        self.patches = [patch('host.backends.registry._codex_bundled', return_value=sys.executable),
+        self.patches = [patch('host.backends.registry.shutil.which', side_effect=lambda name: sys.executable if name == 'codex' else None),
                         patch('host.backends.codex.AppServer', side_effect=ProtocolDouble)]
         for item in self.patches:
             item.start()

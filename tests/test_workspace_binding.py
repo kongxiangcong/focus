@@ -19,6 +19,19 @@ from host.core_bridge import WorkspaceError
 
 
 class WorkspaceBindingTests(unittest.TestCase):
+    def test_completed_cleanup_paths_do_not_block_workspace_import(self):
+        from core.workspace_lifecycle import create_workspace, validate_workspace_data
+        with test_directory() as root:
+            target = root / 'library'
+            create_workspace(target)
+            item = target / 'inbox/old/item.json'
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.write_text('{}', encoding='utf-8')
+            state = {'sources': {}, 'deleted_sources': {'removed-paper': {
+                'pending_cleanup': False, 'cleanup_paths': ['inbox/old/source.pdf']}}}
+            (target / 'state.json').write_text(json.dumps(state), encoding='utf-8')
+            validate_workspace_data(target)
+
     def test_corrupt_deletion_receipt_cannot_exempt_or_delete_other_assets(self):
         from core.workspace_lifecycle import create_workspace
         with test_directory() as root:
@@ -31,7 +44,7 @@ class WorkspaceBindingTests(unittest.TestCase):
                 active.parent.mkdir(parents=True)
                 active.write_text('Another source must survive', encoding="utf-8")
                 (target / 'state.json').write_text(json.dumps({'current_source_id': None, 'sources': {},
-                    'deleted_sources': {'removed': {'pending_cleanup': True, 'cleanup_paths': [relative]}}}), encoding="utf-8")
+                    'deleted_sources': {'removed-paper': {'pending_cleanup': True, 'cleanup_paths': [relative]}}}), encoding="utf-8")
                 before = {str(p.relative_to(target)): p.read_bytes() for p in target.rglob('*') if p.is_file()}
                 with self.assertRaises(WorkspaceError):
                     app.bind({'mode': 'import', 'path': str(target)})

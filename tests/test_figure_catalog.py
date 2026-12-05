@@ -29,14 +29,20 @@ class FigureCatalogTests(unittest.TestCase):
         self.assertEqual([Path(f['path']).name for f in source_figures(self.bundle, markdown)], ['a b.png'])
 
     def test_bridge_cache_tracks_content_and_preserves_bundle_bytes(self):
-        content = self.bundle/'content.md'
-        content.write_text('![one](images/one.png)\nFigure 1. First', encoding="utf-8")
-        bridge = CoreBridge(Path(self.temp.name))
-        before = {str(p):p.read_bytes() for p in self.bundle.rglob('*') if p.is_file()}
-        self.assertEqual(bridge.figure_catalog('demo-paper')[0]['src'], '/reader/assets/demo-paper/images/one.png')
-        self.assertEqual(before, {str(p):p.read_bytes() for p in self.bundle.rglob('*') if p.is_file()})
-        content.write_text('<figure><img src="images/two.png"><figcaption>Figure 2. New</figcaption></figure>', encoding="utf-8")
-        self.assertEqual(bridge.figure_catalog('demo-paper')[0]['caption'], 'Figure 2. New')
+        from reading_fixture import ReadingFixture
+        fixture = ReadingFixture()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        workspace, source, _ = fixture._workspace()
+        bundle = source / 'parser-bundle'
+        bridge = CoreBridge(workspace)
+        before = {p: p.read_bytes() for p in bundle.rglob('*') if p.is_file()}
+        figure, = bridge.figure_catalog('fixture-paper')
+        self.assertEqual('/reader/assets/fixture-paper/images/image-001.png', figure['src'])
+        self.assertEqual(before, {p: p.read_bytes() for p in bundle.rglob('*') if p.is_file()})
+        content = bundle / 'content.md'
+        content.write_text('![New](images/image-001.png)\nFigure 2. New', encoding='utf-8')
+        self.assertEqual('Figure 2. New', bridge.figure_catalog('fixture-paper')[0]['caption'])
 
     def test_rasterized_tables_and_equations_are_not_gallery_figures(self):
         markdown = '![data](images/table.png)\nTable 2. Raster table.\n\n![Equation 1](images/equation.png)'

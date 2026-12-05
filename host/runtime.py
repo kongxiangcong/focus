@@ -15,8 +15,7 @@ def codex_command(explicit=None):
     installed = shutil.which('codex')
     if installed:
         return [installed]
-    from codex_cli_bin import bundled_codex_path
-    return [str(bundled_codex_path())]
+    raise FileNotFoundError('请安装 Codex CLI，或选择已有的 Codex 可执行文件。')
 
 
 class JsonRpcStdioClient:
