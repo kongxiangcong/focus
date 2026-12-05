@@ -698,7 +698,11 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
   const outline = view?.outline ?? Array.from({ length: current?.total ?? chunks.at(-1)?.total ?? 0 },
     (_, i) => ({ chunkId: `chunk-${String(i + 1).padStart(3, "0")}`, index: i + 1, sectionPath: [] as string[] }));
   const progressEntries = view?.readingProgress ?? [];
-  const locationProgress = <small>{view?.structureIntro ? 0 : locatedChunk?.index ?? frontier?.index ?? current?.index ?? 0} / {view?.outline?.length ?? frontier?.total ?? current?.total ?? 0}</small>;
+  /* Numbering must agree with the 继续 · 第 n 段 button: outline entries carry the
+     display index, while raw chunk ids may arrive zero-based from a bundle. */
+  const locatedIndex = (locatedChunk && outline.find(item => item.chunkId === locatedChunk.chunkId)?.index)
+    ?? locatedChunk?.index ?? frontier?.index ?? current?.index ?? 0;
+  const locationProgress = view?.structureIntro ? null : <small>{locatedIndex} / {view?.outline?.length ?? frontier?.total ?? current?.total ?? 0}</small>;
   const locationPath = <span>{showStructure ? "文章结构" : structureTitle || (view?.status === "completed" ? "已完成本篇" : "准备阅读")}</span>;
   const readingLocation = !!(view?.structure?.length || view?.outline?.length || frontier || current) && (mist
     ? <button type="button" className="reader-location-badge" aria-label="当前阅读位置" aria-haspopup="dialog" title={structureTitle} onClick={() => setPanel("contents")}>{locationProgress}{locationPath}</button>

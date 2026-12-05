@@ -332,7 +332,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
       if (visible) (opener.isConnected ? opener : notesButton.current)?.focus({ preventScroll: true });
     }
   }, [notesOpen, visible, activeNoteId]);
-  const [share, setShare] = useState(() => Math.max(40, Math.min(70, Number(safeRead("focus.sourceShare")) || 60)));
+  const [share, setShare] = useState(() => Math.max(40, Math.min(70, Number(safeRead("focus.sourceShare")) || 64)));
   const readingVersion = view.readingVersion ?? undefined;
   const versionArg: [] | [number] = readingVersion === undefined ? [] : [readingVersion];
   const scope = `${view.workspace?.workspaceId ?? "local"}:${sourceId}:${view.sourceGeneration ?? view.resetVersion ?? 0}`;
@@ -818,8 +818,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
     try {
       const raw = safeRead(bookmark) ?? (document.readingVersion === 1 ? safeRead(legacyBookmark) : null);
       const local = raw ? JSON.parse(raw) : null;
-      const saved = document.bookmark ?? local ?? (view.readingStarted && view.navigationCurrent?.bundleVersion === document.bundleVersion
-        ? { line: view.navigationCurrent.sourceLines[0], offset: 0 } : null);
+      const saved = document.bookmark ?? local;
       if (saved && Number.isSafeInteger(saved.line)) {
         const section = directory.order.find(item => item.position.lines[0] === saved.line);
         if (showingTranslation && section && !section.translatedHeading && directoryJump !== section) {
@@ -830,7 +829,11 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
         const node = paperBlockAt(pane, { lines: [saved.line, saved.line], offset: saved.sourceOffset });
         if (node && Number.isFinite(saved.fraction)) restoreReadingLine(pane, node, saved.fraction);
         else if (node && Number.isFinite(saved.offset)) pane.scrollTop += node.getBoundingClientRect().top - pane.getBoundingClientRect().top + saved.offset;
-        if (node && section) directoryAnchor.current = { top: pane.scrollTop, position: section.position };
+        // If restoring a near-start bookmark bisects the title, show the complete opening.
+        const title = pane.querySelector("h1")?.getBoundingClientRect();
+        const top = pane.getBoundingClientRect().top;
+        if (title && title.top < top && title.bottom > top) pane.scrollTop = 0;
+        if (pane.scrollTop > 0 && node && section) directoryAnchor.current = { top: pane.scrollTop, position: section.position };
         if (!document.bookmark && local && document.readingVersion !== undefined) {
           host.saveReadingViewBookmark?.(sourceId, { readingVersion: document.readingVersion, bundleVersion: document.bundleVersion,
             line: local.line, sourceOffset: local.sourceOffset, fraction: local.fraction, offset: local.offset });

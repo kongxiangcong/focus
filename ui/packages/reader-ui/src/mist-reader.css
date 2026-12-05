@@ -86,7 +86,7 @@
   padding:0 12px; border:0; border-radius:var(--reader-pill);
   background:var(--reader-surface-1); color:var(--reader-ink); font-size:12px; text-align:left; }
 .mist-reading-actions .reader-location-badge:hover:not(:disabled) { background:color-mix(in srgb, var(--reader-ink) 6%, var(--reader-surface-1)); }
-.reader-location-badge small { flex-shrink:0; font-variant-numeric:tabular-nums; color:var(--reader-muted); }
+.reader-location-badge small { flex-shrink:0; padding-right:8px; border-right:1px solid var(--reader-line); font-variant-numeric:tabular-nums; color:var(--reader-muted); }
 .reader-location-badge span { font-weight:500; color:var(--reader-ink); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 /* Composer: inline Editor + Notices (ADR 0028). */
@@ -343,8 +343,10 @@
   .reader-scroll-notice button, .focus-review-banner button[aria-label^="关闭"] { min-height:44px; min-width:44px; }
 }
 
-/* Notices remain inside the dock, never over the article. */
-.focus-mist .mist-reading-actions { max-width:calc(var(--reader-column) + var(--reader-notes-width) + 48px); column-gap:var(--reader-gap-sm); row-gap:var(--reader-gap-xs); }
+/* Notices remain inside the dock, never over the article. The dock pays for the
+   notes rail only while that rail is open, so its edges follow the text column. */
+.focus-mist .mist-reading-actions { max-width:calc(var(--reader-column) + 48px); column-gap:var(--reader-gap-sm); row-gap:var(--reader-gap-xs); }
+.focus-mist[data-side-open=true] .mist-reading-actions { max-width:calc(var(--reader-column) + var(--reader-notes-width) + 48px); }
 .reader-dock-context { display:flex; align-items:center; flex-wrap:wrap; gap:var(--reader-gap-xs); min-width:0; flex:1 1 240px; }
 .reader-dock-context .reader-location-badge { flex:1 1 120px; max-width:240px; }
 .reader-navigation-notices { display:flex; align-items:center; flex-wrap:wrap; gap:var(--reader-gap-xs); min-width:0; }

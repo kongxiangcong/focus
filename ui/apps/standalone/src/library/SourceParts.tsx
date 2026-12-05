@@ -33,7 +33,8 @@ export function SourceState({ source, status, candidate, bar = true }: Pick<Sour
 }
 export function SourceArtifacts({ source, blog, onOverview, onBlog, unified }: Pick<SourceViewProps, "source" | "blog" | "onOverview" | "onBlog" | "unified">) {
   const summary = blogSummary(blog);
-  return <div className="library-source-artifacts"><span title={`${source.noteCount} 条笔记`}>✎ {source.noteCount}</span>{!unified && <button type="button" disabled={!onOverview} onClick={event => { event.stopPropagation(); onOverview?.(); }} onDoubleClick={event => event.stopPropagation()}>文章结构</button>}{!unified && <button type="button" onClick={event => { event.stopPropagation(); onBlog?.(); }} onDoubleClick={event => event.stopPropagation()} data-tone={summary.tone} title={summary.label} aria-label={`博客：${summary.label}`}><i aria-hidden="true" />带读博客</button>}</div>;
+  // A zero note count is not information; only show the counter once notes exist.
+  return <div className="library-source-artifacts">{source.noteCount > 0 && <span title={`${source.noteCount} 条笔记`}>✎ {source.noteCount}</span>}{!unified && <button type="button" disabled={!onOverview} onClick={event => { event.stopPropagation(); onOverview?.(); }} onDoubleClick={event => event.stopPropagation()}>文章结构</button>}{!unified && <button type="button" onClick={event => { event.stopPropagation(); onBlog?.(); }} onDoubleClick={event => event.stopPropagation()} data-tone={summary.tone} title={summary.label} aria-label={`博客：${summary.label}`}><i aria-hidden="true" />带读博客</button>}</div>;
 }
 export function SourcePrimary({ action, onPrimary, solid = false }: Pick<SourceViewProps, "action" | "onPrimary"> & { solid?: boolean }) {
   return <button className={solid ? "workspace-primary" : "library-source-primary"} title={action.title} disabled={action.disabled} onClick={event => { event.stopPropagation(); onPrimary(); }} onDoubleClick={event => event.stopPropagation()}>{action.label}</button>;

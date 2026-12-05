@@ -132,6 +132,8 @@ def validate_workspace_data(path):
             for source_id, tombstone in tombstones.items():
                 if not isinstance(tombstone, dict) or not isinstance(tombstone.get('cleanup_paths', []), list):
                     raise ValueError('Invalid deletion receipt')
+                if not tombstone.get('pending_cleanup'):
+                    continue
                 for relative in tombstone.get('cleanup_paths', []):
                     if not isinstance(relative, str):
                         raise ValueError('Invalid deletion path')

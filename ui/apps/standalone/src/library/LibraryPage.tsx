@@ -27,7 +27,7 @@ export type LibraryPageProps = Pick<IngestionRowsProps, "taskInbox" | "taskBatch
   busy: string; active: boolean; enterReading: (id: string) => Promise<void>; preparationFailed: (id: string) => boolean; retryPreparation: (id: string) => Promise<void>;
   refreshBlog: (id: string) => Promise<void>; moreSource: string | null; setMoreSource: (id: string | null) => void;
   moveSource: (id: string, offset: number) => void; requestReadingReset: (id: string, opener: HTMLElement) => void;
-  confirmDelete: (source: LibrarySource) => Promise<void>; preparationNotice: (id: string) => ReactNode; activateCandidate: (id: string) => Promise<void>;
+  confirmDelete: (source: LibrarySource) => Promise<void>; preparationNotice: (id: string, showFindings?: boolean) => ReactNode; activateCandidate: (id: string) => Promise<void>;
   blogArtifacts: readonly [BlogArtifactName, string][]; blogStatusText: Record<BlogArtifactStatus, string>; blogRetryLabel: Record<BlogArtifactName, string>;
   generateBlog: (id: string) => Promise<void>; cancelBlog: (id: string) => Promise<void>; regenerateBlog: (id: string, target: BlogRegenerationTarget) => Promise<void>;
 };
@@ -139,7 +139,7 @@ export function LibraryPage(page: LibraryPageProps) {
     onDragOver={event => { if (!event.dataTransfer.types?.includes("Files") && !event.dataTransfer.files?.length) return; event.preventDefault(); if (!uploadDisabled) setDragging(true); }}
     onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
     onDrop={event => { if (!event.dataTransfer.types?.includes("Files") && !event.dataTransfer.files?.length) return; event.preventDefault(); setDragging(false); if (!uploadDisabled) chooseUpload(Array.from(event.dataTransfer.files)); }}>
-    <div className="library-layout" data-inspector={!!selected && inspectorOpen}>
+    <div className="library-layout">
       <section className="library-sources" aria-label="材料列表">
 
         {selectedTopic && <TopicHead topic={selectedTopic} sources={sources} statusFor={statusFor} disabled={managementBusy || !host.manageTopic} reason={sortingReason} onRename={() => openManagement("rename", selectedTopic.topicId, selectedTopic.title)} onDelete={() => openManagement("delete", selectedTopic.topicId, selectedTopic.title)} />}

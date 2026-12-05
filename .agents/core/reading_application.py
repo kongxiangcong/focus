@@ -24,7 +24,7 @@ from .reading_workspace import (
 from .source_library import SourceLibrary
 from .source_markdown import source_lines, trim_translation
 from .source_translation import SourceTranslation, TranslationIssue
-from .translation_quality import SEVERITIES, normalize_quality_report, quality_report, replace_chunk_review
+from .translation_quality import SEVERITIES, normalize_quality_report, quality_report, replace_chunk_review, saved_quality_findings
 from .translation_repair import active_repair, finish_repair, repair_scope, reserve_repair
 from .reading_diagnostics import preparation_diagnostics
 from .reading_progress import enqueue
@@ -1686,11 +1686,7 @@ class ReadingCore:
         if text is None:
             return
         saved_check = run.get('check') or {}
-        issues = [item['message'] for severity in SEVERITIES
-                  for item in saved_check.get(severity, {}).get(chunk_id, [])]
-        if not issues:
-            prior = saved_check.get('issues', {}).get(chunk_id, [])
-            issues = prior if isinstance(prior, list) else [prior]
+        issues = [item['message'] for _, _, item in saved_quality_findings(saved_check, chunk_id=chunk_id)]
         if issues:
             run.setdefault('recovery_opinions', {}).setdefault(chunk_id, issues)
         issue = self._structural_issue(run, chunk, text)

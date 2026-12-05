@@ -1,5 +1,5 @@
 """Project preparation findings without including candidate bodies or review quotes."""
-from .translation_quality import SEVERITIES
+from .translation_quality import saved_quality_findings
 from .workspace_errors import WorkspaceError
 
 
@@ -17,20 +17,18 @@ def preparation_diagnostics(run):
     repairs = {key: progress for key, progress in run.get('translation_repairs', {}).items()
                if not progress.get('segment_id')}
     repairs.update(run.get('translation_segment_repairs', {}))
-    for severity in SEVERITIES:
-        for chunk_id, issues in check.get(severity, {}).items():
-            for issue in issues:
-                progress = next((item for item in repairs.values()
-                    if severity == 'blocking' and item['chunk_id'] == chunk_id
-                    and item['category'] == issue['category'] and item['source_lines'] == issue['source_lines']
-                    and item['disposition'] != 'accepted'), {})
-                findings.append({**scope, 'chunk_id': chunk_id,
-                    **({'segment_id': issue['segment_id']} if issue.get('segment_id') else {}),
-                    **({'remaining': progress['remaining']} if 'remaining' in progress else {}),
-                    'stage': 'repair' if progress else 'check', 'source_lines': issue['source_lines'],
-                    'category': issue['category'], 'severity': severity, 'message': issue['message'][:500],
-                    'attempts': progress.get('attempts', 0),
-                    'disposition': progress.get('disposition') or ('unresolved' if severity == 'blocking' else 'recorded')})
+    for severity, chunk_id, issue in saved_quality_findings(check):
+        progress = next((item for item in repairs.values()
+            if severity == 'blocking' and item['chunk_id'] == chunk_id
+            and item['category'] == issue['category'] and item['source_lines'] == issue['source_lines']
+            and item['disposition'] != 'accepted'), {})
+        findings.append({**scope, 'chunk_id': chunk_id,
+            **({'segment_id': issue['segment_id']} if issue.get('segment_id') else {}),
+            **({'remaining': progress['remaining']} if 'remaining' in progress else {}),
+            'stage': 'repair' if progress else 'check', 'source_lines': issue['source_lines'],
+            'category': issue['category'], 'severity': severity, 'message': issue['message'][:500],
+            'attempts': progress.get('attempts', 0),
+            'disposition': progress.get('disposition') or ('unresolved' if severity == 'blocking' else 'recorded')})
     for key, finding in run.get('translation_recovery', {}).items():
         progress = repairs.get(key, {})
         findings.append({**scope, 'attempts': progress.get('attempts', 0), **finding,

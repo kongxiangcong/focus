@@ -737,7 +737,8 @@ it("keeps the shared task box collapsed and hides successful uploads", async () 
   await screen.findByRole("heading", { name: "A Paper" });
   const toggle = screen.getByRole("button", { name: "任务详情" });
   expect(toggle).toHaveAttribute("aria-expanded", "false");
-  expect(toggle).toHaveTextContent("2 项进行中");
+  expect(toggle).toHaveTextContent(/^任务$/);
+  expect(toggle).toHaveAccessibleDescription(/2 项进行中/);
   expect(screen.queryByRole("region", { name: "任务框" })).not.toBeInTheDocument();
   expect(document.querySelector(".workspace-task-frame .library-inbox-item")).not.toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "入库中" })).getByText("pending.pdf")).toBeVisible();
