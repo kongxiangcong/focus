@@ -36,18 +36,26 @@ class RepositoryBoundaryTests(unittest.TestCase):
         self.assertIsNone(prohibited.search(script))
 
     def test_private_workspace_root_is_ignored(self) -> None:
-        candidate = ROOT / "workspace" / "state.json"
-        self.assertTrue(is_git_ignored(candidate))
+        for candidate in (
+            ROOT / "workspace" / "state.json",
+            ROOT / "knowledge-base" / "focus-workspace.json",
+            ROOT / ".focus-host" / "host.sqlite3",
+            ROOT / ".focus-runtime" / "runtime.bin",
+            ROOT / "ui" / "apps" / "standalone" / "dist-fixture" / "index.html",
+        ):
+            self.assertTrue(is_git_ignored(candidate), f"Expected {candidate} to be git-ignored")
 
     def test_private_workspace_artifacts_are_not_tracked(self) -> None:
         tracked = self._tracked_paths()
-        private_filenames = {"state.json", "chunks.jsonl", "glossary.tsv"}
+        private_filenames = {"state.json", "chunks.jsonl", "glossary.tsv", "focus-workspace.json"}
         prohibited = [
             path
             for path in tracked
-            if path.startswith("workspace/")
+            if path.startswith(("workspace/", "knowledge-base/", ".focus-host/", ".focus-runtime/"))
+            or re.match(r"^(?:knowledge-base-[^/]+|\.focus-host-[^/]+)/", path)
+            or path.startswith(("ui/apps/standalone/dist/", "ui/apps/standalone/dist-fixture/"))
             or (path.lower().endswith(".pdf") and not path.startswith("tests/fixtures/"))
-            or re.search(r"(^|/)papers/[^/]+/(parser-bundle|blog|reading)(/|$)", path)
+            or re.search(r"(^|/)(?:papers|sources)/[^/]+/(parser-bundle|blog|reading)(/|$)", path)
             or Path(path).name in private_filenames
             or Path(path).name == ".env"
             or Path(path).suffix.lower() in {".pem", ".key", ".p12", ".pfx"}
@@ -57,7 +65,7 @@ class RepositoryBoundaryTests(unittest.TestCase):
 
     def test_tracked_text_contains_no_live_credentials_or_signed_urls(self) -> None:
         findings = []
-        long_token = re.compile(r"MINERU_API_TOKEN\s*=\s*[A-Za-z0-9_-]{24,}")
+        long_token = re.compile(r"(?:MINERU_API_TOKEN|DEEPSEEK_API_KEY|OPENAI_API_KEY)\s*=\s*[A-Za-z0-9_.-]{24,}")
         signed_url = re.compile(
             r"https://(?![^/]*(?:example|example\.test)(?:/|$))[^\s\"']+"
             r"(?:X-Amz-Signature|signature|token)=[A-Za-z0-9%_-]{16,}",
@@ -140,6 +148,7 @@ class RepositoryBoundaryTests(unittest.TestCase):
         tracked_surface = [
             *ROOT.joinpath(".agents").rglob("*.py"),
             *ROOT.joinpath(".agents").rglob("SKILL.md"),
+            *ROOT.joinpath(".agents").rglob("*.yaml"),
             *ROOT.joinpath("docs").rglob("*.md"),
         ]
         forbidden = (

@@ -45,6 +45,7 @@ htmlcov/
 # JavaScript dependencies, builds and test reports.
 node_modules/
 dist/
+dist-fixture/
 coverage/
 playwright-report/
 test-results/

@@ -1,8 +1,11 @@
 ---
 status: accepted
+amended_by: docs/adr/0034-source-bound-answer-evidence.md
 ---
 
 # Share a Chinese article structure and plain-language guide between Library and Reader
+
+> 注：共享派生文章结构与导读资产的原则继续有效；但在现行统一阅读模式下，知识库列表/卡片中并列的“文章结构”与“带读博客”快捷按钮已收拢（仅保留于兼容适配器，见 [ADR 0034](0034-source-bound-answer-evidence.md) 与 `SourceParts.tsx`），结构与导读改由来源详情与阅读页侧栏目录提供。
 
 2026-10-21: the user requested a Library quick preview and a formal first-reading
 introduction with the same Chinese structure followed by a short plain-language guide.

@@ -135,12 +135,12 @@ _Avoid_: Lock, revision, second state authority
 _Avoid_: Bare continue, confirmed, understood, mastered, passed
 
 **Topic Reading**:
-沿 Topic manifest 的 Source ID 顺序选择首个未完成 Source，并复用每份 Source 自己的 Reading Plan、Cursor、Records 与 Notes；跨 Source 的 Continue Reading 不创建 Topic 进度副本。
+沿 Topic manifest 的 Source ID 顺序组织多份 Source，并复用每份 Source 自己的 Reading Plan、Cursor、Records 与 Notes；不创建 Topic 进度副本。现行网页主路径以单篇完成展示全文为准，不提供跨 Source 自动连续推进按钮。
 _Avoid_: Topic-owned plan, duplicated progress, tag browsing
 
 **Reading Record**:
-按 Chunk 隔离的阅读资产，包含可选的纯中文翻译与阅读进度记录；中文来源不保存重复翻译，主动 Reading Notes 独立属于 Source。
-_Avoid_: Chat history, plan row, learner record
+按 Chunk 隔离的阅读进度与兼容记录，以及版本化的 **Translation Segment** 译文资产。对于已建立原文映射的外文来源，译文写入权威收拢到按 Parser Bundle 与 Reading Version 归属的版本化 Segment；新旧 Plan 以及与 Segment 相交的 Reading Chunk 均从该 Segment 投影显示，重切 Plan 时保留已通过的 Segment 修订，迟到候选不能覆盖独立修订。分离的旧 Chunk 译文缓存仅保留用于历史坏稿、旧 Plan 或无映射旧记录的兼容读取与恢复，不得作为新的译文写入权威；中文来源不保存重复翻译，主动 Reading Notes 独立属于 Source。
+_Avoid_: Chat history, plan row, learner record, chunk-owned translation authority
 
 **Reading Note**:
 用户明确要求记录后保留的 Source 级精简笔记，脱离原始对话仍可理解，通常以例子和总结后的结论表达，也可包含理解链、澄清的概念或待解的问题；不依附某个 Topic 或 Reading Plan。可带 Source Anchor 或 Placement，显示在对应 Reading Chunk 旁，但不属于 Chunk 或 Plan；Placement 只决定显示位置，不表示原文支持。可由用户直接手写，或从讨论回答中确认保存。同一条小段笔记在逐段精读与对话阅读之间共享，中文与原文均可在对应小段查看。正文选文跨越多个 Reading Chunk 时，每个被选文覆盖的 Chunk 均可显示这条笔记。
@@ -152,7 +152,7 @@ _Avoid_: Transcript, discussion log, assessment result, cognitive evidence
 _Avoid_: Source Anchor, evidence anchor, reading position
 
 **Reading Highlight（重点）**:
-属于 Source 的独立记录，只持有一个 Sentence Locator，没有文字内容；可创建、删除、撤销，不可编辑。它不进入笔记列表、不推进 Reading Cursor；清除讨论与笔记、重置阅读时与 Reading Note 一起清除。界面称“重点”。
+属于 Source（按 Reading Version 隔离）的独立记录，只持有一个 Sentence Locator，没有文字内容；可创建、删除、撤销，不可编辑。它不进入笔记列表、不推进 Reading Cursor；清除讨论与笔记时与 Reading Note 一起清除，重新阅读（Reset Source Reading）时随旧 Reading Version 备份保留，新轮次从空白重点开始。界面称“重点”。
 _Avoid_: Reading Note, author highlight, progress entry
 
 **Placement（显示位置）**:
@@ -160,7 +160,7 @@ Reading Note 的可选显示位置，形状同 Source Anchor 但不含 quote；�
 _Avoid_: Source Anchor, evidence, note ownership
 
 **Attached Notes（吸附笔记）**:
-将 Source 级 Reading Notes 展示在当前已加载 Reading Chunk 旁的形态，界面入口名为“笔记”。小段笔记按 `anchor ?? placement` 投影并排除句子备注；句子备注以卡片形式跟随句子显示，Reading Highlight 不进入吸附栏。空间充足时使用旁注，空间不足时使用分栏或堆叠布局；关闭吸附时句子备注回到句内灯泡，小段笔记折叠在段末。不改变笔记归属或 Reading Cursor，FOCUS Discussion 始终保留在阅读流中。
+将 Source 级 Reading Notes 展示在当前已加载 Reading Chunk 旁的形态，界面入口名为“笔记”。小段笔记按 `anchor ?? placement` 投影并排除句子备注；句子备注以卡片形式跟随句子显示，Reading Highlight 不进入吸附栏。空间充足时使用旁注，空间不足时使用分栏或堆叠布局；关闭吸附时句子备注回到句内灯泡，小段笔记折叠在段末。不改变笔记归属或 Reading Cursor；逐段精读中 FOCUS Discussion 保留在阅读流中，对话阅读视图中讨论位于独立右侧栏。
 _Avoid_: Chunk-owned notes, attached discussion, second note store
 
 **FOCUS Discussion**:
@@ -181,7 +181,7 @@ _Avoid_: Delete Source, reset reading progress, clear one Backend chat
 从空白对话上下文开始的 FOCUS Discussion，历史讨论独立存档。读者通过「重新阅读」开启新会话。
 
 **Reading Timeline**:
-按出现次序保存阅读窗口、用户问题和回复；每次阅读出现具有独立事件身份，并绑定 Source、Plan 和 Discussion。问题草稿保留起草时的引用，只有用户明确更改引用才跟随新段落。
+逐段精读视图中按出现次序保存阅读窗口、用户问题和回复的流式时间线（对话阅读视图中讨论独立展示在右栏）；每次阅读出现具有独立事件身份，并绑定 Source、Plan 和 Discussion。问题草稿保留起草时的引用，只有用户明确更改引用才跟随新段落。
 
 **Reading Progress Entry**:
 每个 Reading Chunk 推进或完成本篇时系统简短保存的阅读进度记录，记载读过的段落、实际讨论的话题及用户明确表达的理解；与主动 Reading Note 分开，不表示系统对能力的评价，也不决定阅读位置。
@@ -192,7 +192,7 @@ Reading Chunk 或 Reading Note 回到对应版本 Parser Bundle 原文的行范�
 _Avoid_: Content hash, duplicated source text
 
 **Topic Synthesis**:
-用户显式请求后，从 Topic 内带 Source Anchor 的 Reading Notes 与选定原文范围生成的简洁 claims 集合；它保存在 Topic 下但只是可重新生成的派生产物。
+用户显式请求后，从 Topic 内带 Source Anchor 的 Reading Notes 与选定原文范围生成的简洁 claims 集合；它保存在 Topic 下但只是可重新生成的派生产物（当前仅保留在 Core 底层能力中，网页端暂未暴露入口）。
 _Avoid_: Source authority, automatic summary, copied Parser Bundle, knowledge graph
 
 **Relevant Glossary**:

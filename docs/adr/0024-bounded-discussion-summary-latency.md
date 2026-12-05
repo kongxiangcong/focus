@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Nonblocking, lossless Source discussion summaries and latency evidence

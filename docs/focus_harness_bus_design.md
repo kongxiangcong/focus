@@ -1,6 +1,6 @@
 # Focus 多 Agent Harness 解耦总线需求与架构设计文档
 
-**设计状态：已定稿（2026-11-20）。** Q1–Q24 已确认，作为首版实现与验收依据。运行时改造及 §3.10 真机验收待执行。
+**设计状态：已定稿并完成核心运行时重构（2026-11-20；Manifest/ACP 总线已落地于 `host/backends/registry.py`、`host/backends/acp.py`、`host/backends/manifests/` 与 `host/ingestion_inspector.py`）。** 下文背景分析保留重构前的代码现状描述，仅作历史参考；现行 Backend 配置与连接检查语义见 [ADR 0021](adr/0021-simple-backend-setup-and-apply.md)。
 
 ## 一、背景与现状分析
 

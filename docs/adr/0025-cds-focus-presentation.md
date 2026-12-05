@@ -1,8 +1,13 @@
 ---
 status: accepted
+amended_by:
+  - docs/design/reading-controls-update.md
+  - docs/design/layout-language.md
 ---
 
 # Adopt CDS 2.0 inspired FOCUS presentation
+
+> 注：本决定中的视觉基础继续有效；但其中保留的 `brightness`（亮度）偏好与 `compact/comfortable` 界面密度开关已在后续迭代退役（参见 [reading-controls-update.md](../design/reading-controls-update.md) 与 [layout-language.md](../design/layout-language.md)），专项视觉与几何规则以 [docs/design/README.md](../design/README.md) 为准。
 
 The explicit 2026-10-18 redesign authorization, together with the supplied
 [FOCUS UI CDS 2.0 design specification](../design/FOCUS_UI_CDS2_DESIGN_SPEC.md), replaces the Mist

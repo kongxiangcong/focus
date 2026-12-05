@@ -1,6 +1,6 @@
 # Focus 阅读对话的只读可视化回答
 
-状态：2026-12-02 方案定稿，获准进入独立原型阶段。范围：正式阅读页的文章对话。目标是让读者在回答中直接看见数据差异和方法结构。交付对象是设计；依赖兼容性及阅读效果留待实施验证。
+状态：2026-12-02 方案定稿，**已落地生产并扩展至对话阅读与逐段精读两个入口**（见 `host/visual_tasks.py`、`host/chunk_visual.py`、`ui/packages/answer-visual/`、`ReadingChunk.tsx` 及 [.scratch/visual-answer-rendering/spec.md](../../.scratch/visual-answer-rendering/spec.md)）。下文保留原始设计稿；其中“仅独立原型阶段 / 仅 `ConversationMessage` 助手分支读取”的早期范围限定已被跨入口实施规格覆盖。
 
 ## 用户能看到什么
 

@@ -4,7 +4,7 @@ status: accepted
 
 # Source-bound answer evidence and unified reading
 
-[ADR 0035](0035-close-reading-completion-and-reset.md) 将来源完成统一到精读计划。
+[ADR 0035](0035-close-reading-completion-and-reset.md) 将来源完成统一到精读计划；同时下文 2026-11-24 补充与 ADR 0035 已改为统一准备门禁（本轮原文、适用译文、精读计划与全部小段均就绪后同时开放对话与精读），取代下段 L9 中“对话阅读无准备门槛（without a preparation gate）”的旧约定。
 
 2026-11-15: the user approved the simplified conversation-reading prototype and authorized implementation. Full original text and continuous Source discussion become the intended reading surface; the opening combines Chinese structure and guide without a preparation gate. Implemented in the local production reader and Host; no remote deployment is implied. Validation is recorded in `.scratch/conversation-reading/production-acceptance.md`.
 

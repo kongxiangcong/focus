@@ -1,8 +1,11 @@
 ---
 status: accepted
+amended_by: docs/adr/0035-close-reading-completion-and-reset.md
 ---
 
 # 阅读批注与小段笔记
+
+> 注：本决定中关于 `Reset Source Reading`（重新阅读）清除重点与句子备注以及独立 `Fresh Reading Session` 的条款，已被 [ADR 0035](0035-close-reading-completion-and-reset.md) 修订：重读前先备份当前 Reading Version（旧重点、句子备注、小段笔记与讨论均保留在旧版本中），新一轮从空白重点与小段笔记开始并仅带入整篇笔记的独立副本。
 
 2026-10-22：用户批准阅读批注原型；本决定采用实施规格 §2 的用户与实施决定。编号 0032 已用于 PDF parser 选择，本决定使用 0033。
 

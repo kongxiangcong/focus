@@ -1,6 +1,7 @@
 # FOCUS Phase 2 DSH Integration Contract
 
-> 状态：Design boundary
+> **状态：历史阶段设计文档（已演进取代）。** 本文中“5 个公开 Skills”“FOCUS 不保存对话”“MinerU Token 仅存在于 Secret”等条款已被后续架构演进取代；现行权威见 [CONTEXT.md](../CONTEXT.md)、[ADR 0020](adr/0020-portable-workspaces-with-first-run-selection.md)、[ADR 0032](adr/0032-auto-select-server-side-mineru.md) 与 [ADR 0035](adr/0035-close-reading-completion-and-reset.md)。
+> 原状态：Design boundary
 > 前置：Phase 1 Source Library、Topic Reading 与 Topic Synthesis 已实现
 > 非目标：迁移旧原型数据、兼容旧 schema、复制 Workspace 权威
 
