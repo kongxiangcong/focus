@@ -269,6 +269,8 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(frame)
                 self.wfile.flush()
+                if not heartbeat and update is None and not value['ok']:
+                    break
             return
         if method == 'GET' and path.startswith('/reader/assets/'):
             source, relative = unquote(path[len('/reader/assets/'):]).split('/', 1)

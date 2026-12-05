@@ -3046,7 +3046,7 @@ class HostService:
                 self.stream_messages[message['messageId']] = message
                 # Preserve existing durability: every applied fragment is saved.
                 # Reading receipts are business changes, never token side effects.
-                self.store.save()
+                self.store.save_stream_message(message)
                 self.generation += 1
                 self.condition.notify_all()
             else:

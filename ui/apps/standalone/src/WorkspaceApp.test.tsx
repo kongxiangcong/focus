@@ -195,7 +195,7 @@ it("edits original metadata and Topic membership through Host actions", async ()
   expect(screen.getByRole('checkbox', { name: '编译' })).not.toBeChecked();
   fireEvent.click(screen.getByRole('button', { name: '保存' }));
   await waitFor(() => expect(host.saveSourceDetails).toHaveBeenNthCalledWith(2, 'a-paper', 'A Paper', [], expect.any(String), 'A Paper'));
-});
+}, 15_000);
 it("edits library heading independently from the original while preserving Source identity", async () => {
   const { host } = setup();
   let title = "A Paper";

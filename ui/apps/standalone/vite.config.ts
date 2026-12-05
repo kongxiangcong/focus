@@ -1,8 +1,10 @@
 import react from "@vitejs/plugin-react";
-import { defineConfig, type ProxyOptions } from "vite";
+import type { ProxyOptions } from "vite";
+import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [react()],
+  test: { setupFiles: ["../../test-storage.js"] },
   // Host CSP permits same-origin fonts; keep small KaTeX fonts out of data URLs.
   build: { assetsInlineLimit: 0 },
   server: {

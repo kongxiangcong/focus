@@ -22,7 +22,11 @@ def run(count=300, delay=.002):
     shutil.copytree(workspace / 'sources' / 'fixture-paper', replica)
     for path in replica.rglob('*'):
         if path.is_file() and path.suffix in ('.json', '.yaml', '.md'):
-            path.write_text(path.read_text().replace('fixture-paper', 'second-paper'))
+            path.write_text(path.read_text(encoding='utf-8').replace('fixture-paper', 'second-paper'), encoding='utf-8')
+    state_path = workspace / 'state.json'
+    state = json.loads(state_path.read_text(encoding='utf-8'))
+    state['sources']['second-paper'] = state['sources']['fixture-paper'].copy()
+    state_path.write_text(json.dumps(state), encoding='utf-8')
     host = HostService(workspace, fixture.root / 'host')
     server = Server(('127.0.0.1', 0), host)
     threading.Thread(target=server.serve_forever, daemon=True).start()

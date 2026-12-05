@@ -13,6 +13,7 @@ class Store:
         self.lease = current_workspace_lease(workspace)
         self.clock = clock
         self.machine_state = {}
+        self._stream_index = None
         directory.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.db = sqlite3.connect(directory / 'host.sqlite3', check_same_thread=False)
@@ -64,7 +65,13 @@ class Store:
             return self.machine_state.get(key)
         with self.lock:
             row = self.db.execute('SELECT value FROM state WHERE key=?', (key,)).fetchone()
-            return json.loads(row[0]) if row else None
+            value = json.loads(row[0]) if row else None
+            if key == 'session' and value is not None:
+                patch = self.get('streamUpdate')
+                if patch is not None:
+                    value['conversation'][patch['index']] = patch['message']
+                    value['run'] = patch['run']
+            return value
 
     def put(self, key, value):
         self.lease.require_current()
@@ -78,7 +85,25 @@ class Store:
                 return [portable(v) for v in item]
             return item
         with self.lock, self.db:
+            if key == 'session':
+                self._clear_stream_update()
             self.db.execute('INSERT OR REPLACE INTO state VALUES (?, ?)', (key, json.dumps(portable(value), ensure_ascii=False)))
+
+    def _clear_stream_update(self):
+        self.db.execute("DELETE FROM state WHERE key='streamUpdate'")
+        self._stream_index = None
+
+    def save_stream_message(self, message):
+        # Checkpoint structural changes once, then commit only the active
+        # message and run progress until the next full session save.
+        with self.lock:
+            messages = self.state['conversation']
+            index = self._stream_index
+            if index is None or index >= len(messages) or messages[index] is not message:
+                self.save()
+                self._stream_index = next(i for i, item in enumerate(messages) if item is message)
+                return
+            self.put('streamUpdate', {'index': index, 'message': message, 'run': self.state['run']})
 
     def save(self):
         self.put('session', self.state)
@@ -88,6 +113,7 @@ class Store:
         from .source_clear import scrub
         with self.lock, self.db:
             self.db.execute('PRAGMA secure_delete=ON')
+            self._clear_stream_update()
             current = scrub(self.state, source_id, **scope)
             for key, raw in self.db.execute("SELECT key, value FROM state WHERE key LIKE 'session:%' OR key LIKE 'execution:%'").fetchall():
                 self.db.execute('UPDATE state SET value=? WHERE key=?',
@@ -104,6 +130,7 @@ class Store:
         from core.source_clear import archive_for_reset
 
         with self.lock, self.db:
+            self._clear_stream_update()
             current = archive_for_reset(self.state, source_id, current_source)
             operations = self.get('sourceClears')
             operations[request_id]['status'] = 'completed'
