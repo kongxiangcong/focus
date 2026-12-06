@@ -1,5 +1,6 @@
 """Read-only visual requests through the normal host and snapshot interfaces."""
 import json
+import os
 import queue
 import threading
 import time
@@ -40,7 +41,8 @@ class ChunkVisualTests(ReadingFixture, unittest.TestCase):
             **chunk, 'readingRevision': view['readingRevision']}))
 
     def open_host(self):
-        with patch.dict('os.environ', {'FOCUS_ANSWER_VISUALS': '1'}):
+        with patch.dict(os.environ):
+            os.environ.pop('FOCUS_ANSWER_VISUALS', None)
             self.host = HostService(self.workspace, self.root / 'host', backend_factory=self.factory)
 
     def factory(self, *args, **kwargs):
@@ -95,6 +97,25 @@ class ChunkVisualTests(ReadingFixture, unittest.TestCase):
         self.host.request_chunk_visual(chunk['sourceId'], request)
         self.assertNotIn('visual', self.host.snapshot()['current'])
         self.assertEqual(1, len(self.prompts))
+
+    def test_next_validates_bundle_once_and_detects_changes_on_next_request(self):
+        from core import reading_workspace
+
+        def advance(view, request_id):
+            return self.host.continue_cached(dict(requestId=request_id, receipt={
+                **view['current'], 'readingRevision': view['readingRevision']}))
+
+        with patch.object(reading_workspace, 'MARKDOWN_IMAGE_RE', wraps=reading_workspace.MARKDOWN_IMAGE_RE) as images:
+            with patch.object(self.host, '_start_progress'):
+                second = advance(self.view, 'first-advance')
+            self.assertEqual(1, images.finditer.call_count)
+        self.assertEqual(2, second['current']['index'])
+        validation = self.workspace / 'sources' / second['current']['sourceId'] / 'parser-bundle' / 'validation.json'
+        validation.write_text('{"ok": false}', encoding='utf-8')
+        with self.assertRaises(reading_workspace.WorkspaceError):
+            advance(second, 'second-advance')
+        state = json.loads((self.workspace / 'state.json').read_text(encoding='utf-8'))
+        self.assertEqual(second['readingRevision'], state['reading_revision'])
 
     def test_write_failure_keeps_the_reading_cursor_body_and_controls_available(self):
         chunk = self.view['current']

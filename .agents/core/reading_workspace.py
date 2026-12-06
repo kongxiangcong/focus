@@ -20,7 +20,7 @@ from .source_markdown import (
     protected_source_ranges as _protected_source_ranges,
     source_heading_paths as _source_heading_paths,
 )
-from .source_provenance import SOURCE_ORIGINALS, bundle_fingerprint
+from .source_provenance import SOURCE_ORIGINALS, bundle_fingerprint, cached_bundle_read
 from .workspace_documents import replace_text as _replace_text, write_document as _write_document
 from .workspace_errors import WorkspaceError
 
@@ -205,6 +205,7 @@ def _split_image_target(raw_target: str) -> str:
     return target.split(maxsplit=1)[0] if target else target
 
 
+@cached_bundle_read
 def _validate_parser_bundle(bundle: Path) -> dict[str, Any]:
     errors: list[str] = []
     metadata = _read_document(bundle / "metadata.json", {})

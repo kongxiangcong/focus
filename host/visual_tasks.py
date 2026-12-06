@@ -11,7 +11,7 @@ from .candidates import CandidateJSONError, CandidateTurns
 
 class VisualTasks:
     def __init__(self, lock, backend_factory):
-        self.enabled = os.environ.get('FOCUS_ANSWER_VISUALS') == '1'
+        self.enabled = os.environ.get('FOCUS_ANSWER_VISUALS', '1') == '1'
         self.lock = lock
         self.turns = CandidateTurns(backend_factory, guarded_factory=True)
         self.active = {}

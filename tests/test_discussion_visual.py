@@ -1,5 +1,6 @@
 """Exercise the normal Host question, citation, snapshot and display-report boundaries."""
 import json
+import os
 import queue
 import threading
 import time
@@ -24,7 +25,8 @@ class DiscussionVisualTests(unittest.TestCase):
         self.create_host()
 
     def create_host(self):
-        with patch.dict('os.environ', {'FOCUS_ANSWER_VISUALS': '1'}):
+        with patch.dict(os.environ):
+            os.environ.pop('FOCUS_ANSWER_VISUALS', None)
             self.host = HostService(self.workspace, self.fixture.root / 'host', backend_factory=self.factory)
         self.window = self.host.select_discussion_source('fixture-paper')
 

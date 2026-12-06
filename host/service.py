@@ -41,6 +41,7 @@ from .configuration import BackendBusyError, UserSettings
 from core.workspace_lifecycle import WorkspaceLease, create_workspace
 from core.source_management import SourceManagement
 from core.source_blocks import SourceBlocks
+from core.source_provenance import reuse_bundle_reads
 from core.source_notes import check_sentence
 from core.reading_versions import ReadingVersions, pending_reset, selected_version, version_metadata, version_reading_directory
 from core.reading_workspace import _read_document, _source_bundle_at_version
@@ -273,6 +274,7 @@ class HostService:
         self._disk_memo[key] = (stamp, copy.deepcopy(value))
         return value
 
+    @reuse_bundle_reads()
     def _project_snapshot(self, *, status_notifications=None):
         window = self.core.window()
         discussion_source = self.state.get('discussionSourceId')
@@ -825,9 +827,10 @@ class HostService:
             return {**overview, 'status': 'running'}
         if overview['status'] == 'running':
             return {**overview, 'status': 'interrupted', 'error': '准备已中断，请重试。'}
-        preparation = self.reading_app.status(source_id)
-        if overview['status'] == 'missing' and preparation and preparation['status'] in ('failed', 'cancelled', 'interrupted'):
-            return {**overview, 'status': preparation['status'], 'error': preparation.get('error')}
+        if overview['status'] == 'missing':
+            preparation = self.reading_app.status(source_id)
+            if preparation and preparation['status'] in ('failed', 'cancelled', 'interrupted'):
+                return {**overview, 'status': preparation['status'], 'error': preparation.get('error')}
         return overview
 
     def prepare_article_overview(self, source_id, *, request_id):
@@ -1705,6 +1708,7 @@ class HostService:
             worker.start()
             return self.blog_status(source_id)
 
+    @reuse_bundle_reads()
     def continue_cached(self, payload):
         """An explicit reading action needs Core, not a model turn."""
         with self.lock:

@@ -9,7 +9,7 @@
 | 范围 | 当前入口 | 适用及替代关系 |
 |---|---|---|
 | 对话阅读正文、引用定位、侧栏目录与论文阅读版本 | [设计文档 04](20261122-refactor/04-conversation-reading-bilingual-view.md) | 现行统一阅读方案（已落地生产）。原文、适用的译文、精读计划及全部小段就绪后，同时开放逐段精读与对话。重新阅读前自动备份，在论文管理中切换阅读版本。PDF 使用单栏重排，原文证据映射至当前译文，点击引用直接定位并高亮，章节导航集中到可折叠的侧栏目录。 |
-| 对话与逐段精读的只读图表、流程图 | [可视化设计](visual-answer-rendering.md) · [跨入口实施范围与验收](../../.scratch/visual-answer-rendering/spec.md) | 两个入口共用组件及证据核验，环境开关控制试用 |
+| 对话与逐段精读的只读图表、流程图 | [可视化设计](visual-answer-rendering.md) · [跨入口实施范围与验收](../../.scratch/visual-answer-rendering/spec.md) | 两个入口默认生成并用 OpenUI 渲染通过证据核验的图表。启动 Host 前设置 `FOCUS_ANSWER_VISUALS=0` 可关闭。 |
 | 工作台总体布局、设置、共用视觉基础 | [CDS 设计规范](FOCUS_UI_CDS2_DESIGN_SPEC.md) §4–§12 + [ADR 0025](../adr/0025-cds-focus-presentation.md) | 作为基础；以下专项决策在各自范围内覆盖它，旧颜色、动效和 Composer 规则不能直接套回 |
 | 跨表面的对齐轨道、控件层级、正文档位 | [布局语言](layout-language.md) | 2026-12-05 起的工作面约束：一条文本轨道、两级控件（ghost / solid）、一个度量。列表、来源详情、对话目录、精读状态条按此对齐；与 CDS 冲突时以本文件为几何权威 |
 | 浅色强调色、炭灰深色、语义状态与外观启动 | [设计文档 03 §2](20261122-refactor/03_focus_theme_and_ui_consistency_refactor_design.md#2-简洁主题-token-架构浅色-4-套--深色-1-套) | 主题配色、状态提示和外观设置遵循本节；知识库电量等级沿用设计文档 02 |
