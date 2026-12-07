@@ -11,6 +11,13 @@ const completedWindow: ReadingWindow = {
   conversation: [],
 };
 
+it("binds both new-tab source links to the active instance", () => {
+  const host = new HttpReaderHost({ baseUrl: "", instanceId: "bound" });
+  expect(host.sourceContentUrl("A B")).toBe("/library/sources/A%20B/content?instance=bound");
+  expect(host.sourceOriginalUrl("A B", "v1")).toBe("/library/sources/A%20B/original?instance=bound&bundle=v1");
+  expect(new HttpReaderHost({ baseUrl: "" }).sourceContentUrl("A")).toBe("/library/sources/A/content");
+});
+
 it('clears status notifications through the bound Host and decodes inbox dismissal', async () => {
   const boundWindow = { ...completedWindow, workspace: { workspaceId: 'workspace', instanceId: 'instance', path: '/workspace' } };
   const fetch = vi.fn<typeof globalThis.fetch>()

@@ -52,6 +52,8 @@ function PreparationFindings({ findings }: { findings?: readonly ReadingPreparat
 export function WorkspaceApp({ host }: { host: ReaderHost }) {
   const [workbenchId] = useState(createReaderId);
   const [route, setRoute] = useState<Route>(routeFromLocation);
+  const [readingVisited, setReadingVisited] = useState(route === "/reading");
+  useLayoutEffect(() => { if (route === "/reading") setReadingVisited(true); }, [route]);
   const [fontSize, setFontSize] = useState<FontSize>(readFont);
   const [readingFont, setReadingFont] = useState<ReadingFont>(readReadingFont);
   const [theme, setTheme] = useState(readTheme);
@@ -516,6 +518,8 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   const sortingReason = sortingDisabledReason({ managementBusy, query, statusFilter, libraryView, canManage: !!host.manageTopic });
   const unfiledCount = sources.filter(s => s.topicIds.length === 0).length;
   const statusFor = (source: LibrarySource) => sourceStatus(source, view?.preparations?.[source.sourceId], preparationHidden(source.sourceId));
+  const waitingForCursor = !view && !connectionLost && !sourcesFailed && !topic && !query && statusFilter === "all"
+    && sources.some(source => statusFor(source).phase === "reading");
   const completedCount = (ids: readonly string[]) => sources.filter(s => ids.includes(s.sourceId) && statusFor(s).phase === "completed").length;
   const scoped = sources.filter(s => (!topic || (topic === UNFILED ? s.topicIds.length === 0 : s.topicIds.includes(topic))) &&
     [s.title, s.displayTitle, s.shortName].filter(Boolean).join(" ").toLowerCase().includes(query.toLowerCase()));
@@ -885,7 +889,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
     {readingFullscreen && readingManagement}
     {route === "/reading" && readingFullscreen && <button type="button" className="reading-fullscreen-exit"
       aria-label="关闭全屏模式" title="退出全屏" onClick={() => setReadingFullscreen(false)}>×</button>}
-    <div className="workspace-reading" hidden={route !== "/reading"}>
+    {(readingVisited || route === "/reading") && <div className="workspace-reading" hidden={route !== "/reading"}>
       <FocusReader
         renderModeNavigation={(mode, select, disabled) => <>
           {branchSlot && createPortal(([
@@ -935,8 +939,8 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
         readingSession={{
           view: !unifiedReading || view?.source.sourceId === selection.current.sourceId ? view : null,
           generation, explanationListener, isCurrent: isCurrentSelection, accept: acceptView,
-        }} fullscreen={readingFullscreen} onFullscreenChange={setReadingFullscreen} /></div>
-    {route === "/library" && <LibraryPage {...{ batches, scoped, statusFilter, setStatusFilter, sourcesFailed, refresh, statusFor, taskInbox, taskBatches, statusText, itemStatusText, continueInbox, controlBatch, sources, unfiledCount, sortingReason, reorderTopic, dragging, setDragging, uploadDisabled, chooseUpload, selectedTopic, managementBusy, host, openManagement, topics, topic, filtered, libraryView, setLibraryView, query, setQuery, setTopic, loading, view, preparationHidden, blogs, setBlogViewer, busy, active, enterReading, preparationFailed, retryPreparation, refreshBlog, moreSource, setMoreSource, moveSource, requestReadingReset, confirmDelete, preparationNotice, activateCandidate, blogArtifacts, blogStatusText, generateBlog, cancelBlog, regenerateBlog, blogRetryLabel }} onTasks={() => setTaskDetails(true)} />}
+        }} fullscreen={readingFullscreen} onFullscreenChange={setReadingFullscreen} /></div>}
+    {route === "/library" && <LibraryPage {...{ batches, scoped, statusFilter, setStatusFilter, sourcesFailed, refresh, statusFor, taskInbox, taskBatches, statusText, itemStatusText, continueInbox, controlBatch, sources, unfiledCount, sortingReason, reorderTopic, dragging, setDragging, uploadDisabled, chooseUpload, selectedTopic, managementBusy, host, openManagement, topics, topic, filtered, libraryView, setLibraryView, query, setQuery, setTopic, loading: loading || waitingForCursor, view, preparationHidden, blogs, setBlogViewer, busy, active, enterReading, preparationFailed, retryPreparation, refreshBlog, moreSource, setMoreSource, moveSource, requestReadingReset, confirmDelete, preparationNotice, activateCandidate, blogArtifacts, blogStatusText, generateBlog, cancelBlog, regenerateBlog, blogRetryLabel }} onTasks={() => setTaskDetails(true)} />}
     {route === "/settings" && <main className="settings-page">
       <div className="settings-shell">
         <nav className="settings-toc" aria-label="设置分组">

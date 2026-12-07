@@ -261,6 +261,14 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
   const isCurrentSource = useCallback(() => mounted.current && (
     selectionGeneration === undefined || !!isCurrentSelection?.(selectionGeneration, sourceId)
   ), [selectionGeneration, isCurrentSelection, sourceId]);
+  useEffect(() => {
+    // Resolve common KaTeX metrics while the source document is being fetched.
+    if (!visible || !window.document.fonts) return;
+    void Promise.allSettled([
+      window.document.fonts.load('16px KaTeX_Main'),
+      window.document.fonts.load('italic 16px KaTeX_Math'),
+    ]);
+  }, [visible]);
   const [document, setDocument] = useState<ReadingDocument | null>(null), [opening, setOpening] = useState<ReadingOpening | null>(null);
   const [documentError, setDocumentError] = useState("");
   const [openingError, setOpeningError] = useState("");
@@ -1032,7 +1040,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
     <div className="source-reader-columns">
       <div className="source-original-pane">
         <button type="button" className="source-mobile-toggle source-mobile-return" onClick={() => { stopNavigation(); setMobile("chat"); }}>返回对话</button>
-        {(directory.roots.length > 0 || showLanguageControls || originalHref) && <div className="source-original-toolbar">
+        {((!document && !documentError) || directory.roots.length > 0 || showLanguageControls || originalHref) && <div className="source-original-toolbar">
           {!!directory.roots.length && <button type="button" className="source-directory-toggle" aria-expanded={directoryOpen} aria-controls={directoryId}
             onClick={toggleDirectory}><ListOutline />目录</button>}
           {showLanguageControls && <div className="paper-view-controls" role="group" aria-label="正文语言">
@@ -1080,7 +1088,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
             {document ? showingTranslation ? <TranslatedPaper document={document} evidence={paperLocations}
               fallback={paperFallback} originalMarks={permanentMarks} notes={sharedNotes} noteLinks={noteLinks}
               originalSection={directoryJump && !directoryJump.translatedHeading ? directoryJump.position.lines : undefined} /> :
-              <article><MarkdownContent text={document.markdown} sourceId={sourceId} marks={permanentMarks} sourceEvidence={sourceInput} bodyRef={sourceBody} /></article> :
+              <article lang={document.language}><MarkdownContent text={document.markdown} sourceId={sourceId} marks={permanentMarks} sourceEvidence={sourceInput} bodyRef={sourceBody} /></article> :
               <span role="status" className="source-loading">加载中…</span>}
           </ActiveSourceCitation.Provider>
           </div>

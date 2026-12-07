@@ -35,6 +35,24 @@ function chooseTopic(topic: string) { fireEvent.change(screen.getByRole("combobo
 beforeEach(() => { history.replaceState(null, "", "/library"); localStorage.clear(); HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); }; HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); }; });
 afterEach(cleanup);
 
+it("bounds large search results and keeps keyboard navigation across batches", async () => {
+  const papers = Array.from({ length: 35 }, (_, i) => ({ ...sources[0], sourceId: String(i), title: `Paper ${i}` }));
+  setup({ sources: papers });
+  await waitFor(() => expect(document.getElementById("source-title-0")).toBeInTheDocument());
+  const titles = () => [...document.querySelectorAll<HTMLButtonElement>(".library-source-title")];
+  const firstBatch = titles();
+  expect(firstBatch.length).toBeLessThan(papers.length);
+  fireEvent.keyDown(firstBatch.at(-1)!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(titles()[firstBatch.length]);
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "Paper 34" } });
+  expect(titles()).toHaveLength(1);
+  fireEvent.change(search, { target: { value: "" } });
+  expect(titles()).toHaveLength(firstBatch.length);
+  fireEvent.click(screen.getByText(/^显示更多材料/));
+  expect(titles()).toHaveLength(papers.length);
+});
+
 it("uses the persisted navigation cursor, opens details and calls the existing reading action", async () => {
   const host = setup({ view: { ...reading, navigationCurrent: { ...chunk, index: 3, sectionPath: ["Results"] } } }); await loaded();
   const strip = screen.getByRole("region", { name: "继续阅读" }); expect(strip).toHaveTextContent("Results · 第 3 段 / 共 4 段");

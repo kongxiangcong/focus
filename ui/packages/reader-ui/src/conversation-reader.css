@@ -224,7 +224,7 @@
 :root[data-reduced-motion=true] :is(.reading-mode-layer, .source-turn) { animation:none; }
 :root[data-reduced-motion=true] :is(.source-turn, .source-evidence) { transition:none; }
 
-.source-original-toolbar { flex:none; display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:var(--reader-gap-sm); padding:var(--reader-gap-xs) var(--reader-gap); }
+.source-original-toolbar { min-height:calc(32px + 2 * var(--reader-gap-xs)); flex:none; display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:var(--reader-gap-sm); padding:var(--reader-gap-xs) var(--reader-gap); }
 .source-original-toolbar .paper-view-controls { flex:none; }
 .source-original-link { display:inline-flex; align-items:center; min-height:32px; padding-inline:var(--reader-gap-sm); color:var(--reader-ink); font-size:13px; text-decoration:none; border-radius:var(--reader-radius); }
 .source-original-link:hover { background:var(--reader-hover); }

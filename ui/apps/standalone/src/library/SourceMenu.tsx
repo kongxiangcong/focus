@@ -1,8 +1,8 @@
 import type { LibrarySource } from "@focus/reader-contracts";
 import type { LibraryPageProps } from "./LibraryPage";
 
-export function SourceMenu({ source: s, page }: { source: LibrarySource; page: LibraryPageProps }) {
-  const { moreSource, setMoreSource, managementBusy, sortingReason, host, openManagement, selectedTopic, moveSource } = page;
+export function SourceMenu({ source: s, page, moveSource }: { source: LibrarySource; page: LibraryPageProps; moveSource: LibraryPageProps["moveSource"] }) {
+  const { moreSource, setMoreSource, managementBusy, sortingReason, host, openManagement, selectedTopic } = page;
   const close = () => { setMoreSource(null); document.getElementById(`source-more-trigger-${s.sourceId}`)?.focus(); };
   return <div className="library-source-more" data-more-source={s.sourceId} onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); close(); } }}>
     <button id={`source-more-trigger-${s.sourceId}`} aria-label="更多" title="更多操作" aria-expanded={moreSource === s.sourceId} aria-controls={`source-more-${s.sourceId}`} onClick={() => setMoreSource(moreSource === s.sourceId ? null : s.sourceId)}>⋯</button>

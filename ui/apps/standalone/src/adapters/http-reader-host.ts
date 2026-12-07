@@ -368,15 +368,18 @@ export class HttpReaderHost implements ReaderHost {
   cancelIngestion(itemId: string): Promise<ReaderHostResult<IngestionItem>> {
     return this.ingestionRequest(`/library/inbox/${encodeURIComponent(itemId)}/cancel`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   }
-  sourceOriginalUrl(sourceId: string, bundleVersion?: string): string {
+  private sourceResourceUrl(sourceId: string, resource: "original" | "content", bundleVersion?: string): string {
     const params = new URLSearchParams();
     if (this.instanceId) params.set("instance", this.instanceId);
     if (bundleVersion) params.set("bundle", bundleVersion);
     const query = params.toString();
-    return `${this.baseUrl}/library/sources/${encodeURIComponent(sourceId)}/original${query ? `?${query}` : ""}`;
+    return `${this.baseUrl}/library/sources/${encodeURIComponent(sourceId)}/${resource}${query ? `?${query}` : ""}`;
+  }
+  sourceOriginalUrl(sourceId: string, bundleVersion?: string): string {
+    return this.sourceResourceUrl(sourceId, "original", bundleVersion);
   }
   sourceContentUrl(sourceId: string): string {
-    return `${this.baseUrl}/library/sources/${encodeURIComponent(sourceId)}/content`;
+    return this.sourceResourceUrl(sourceId, "content");
   }
   deleteSource(sourceId: string): Promise<ReaderHostResult<ReadingWindow>> {
     return this.request(`/library/sources/${encodeURIComponent(sourceId)}`, { method: "DELETE" });

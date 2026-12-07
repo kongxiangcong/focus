@@ -37,12 +37,12 @@ class Handler(BaseHTTPRequestHandler):
         # Do not log query strings, user content, paths or credentials.
         pass
 
-    def _send(self, status, value, *, content_type='application/json; charset=utf-8', headers=None):
+    def _send(self, status, value, *, content_type='application/json; charset=utf-8', headers=None, cache_control='no-store'):
         data = json.dumps(value, ensure_ascii=False).encode() if content_type.startswith('application/json') else value
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Cache-Control', cache_control)
         self.send_header('X-Content-Type-Options', 'nosniff')
         if self.close_connection:
             self.send_header('Connection', 'close')
@@ -117,7 +117,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not target.is_relative_to(root.resolve()) or not target.is_file():
                     self._send(404, b'Build the UI with pnpm reader:build, then open /.', content_type='text/plain')
                     return
+                # Vite fingerprints emitted assets; entry HTML and workspace data stay fresh.
+                fingerprinted = re.fullmatch(r'assets/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|ttf)', relative)
                 self._send(200, target.read_bytes(), content_type=mimetypes.guess_type(target)[0] or 'application/octet-stream',
+                           cache_control='private, max-age=31536000, immutable' if fingerprinted else 'no-store',
                            headers={'Content-Security-Policy': "default-src 'self'; " +
                                     ("script-src 'self' 'wasm-unsafe-eval'; " if target.name.startswith('pdf.worker.') else "") +
                                     "img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"})
@@ -462,7 +465,7 @@ class Handler(BaseHTTPRequestHandler):
             elif method == 'GET' and len(parts) == 2 and parts[1] in ('original', 'content'):
                 params = parse_qs(urlsplit(self.path).query)
                 target = service.core.source_resource(source_id, parts[1], bundle_version=params.get('bundle', [None])[0])
-                content_type = 'text/markdown; charset=utf-8' if parts[1] == 'content' else mimetypes.guess_type(target)[0] or 'application/octet-stream'
+                content_type = 'text/markdown; charset=utf-8' if parts[1] == 'content' or target.suffix.lower() == '.md' else mimetypes.guess_type(target)[0] or 'application/octet-stream'
                 headers = {'Content-Disposition': ('inline; filename="' + target.name.replace('"', '') + '"')}
                 if parts[1] == 'original' and target.suffix.lower() == '.html':
                     # Preserve original bytes without granting saved pages Host privileges.
