@@ -1,0 +1,479 @@
+{
+  "evidenceIndex": {
+    "C.L4-6": {
+      "lines": [
+        4,
+        6
+      ],
+      "quote": "The alias address keeps source order.",
+      "role": "current",
+      "kind": "prose"
+    }
+  },
+  "valid": [
+    {
+      "type": "text",
+      "id": "lead",
+      "markdown": "别名保留了原文的顺序。",
+      "evidence": [
+        "C.L4-6"
+      ],
+      "assumptions": []
+    },
+    {
+      "type": "flowgraph",
+      "id": "flow",
+      "title": "顺序映射",
+      "nodes": [
+        {
+          "id": "a",
+          "label": "别名",
+          "role": "input",
+          "layer": 0,
+          "evidence": [
+            "C.L4-6"
+          ],
+          "group": "mapping"
+        },
+        {
+          "id": "b",
+          "label": "原顺序",
+          "role": "output",
+          "layer": 1,
+          "evidence": [
+            "C.L4-6"
+          ],
+          "group": "mapping"
+        },
+        {
+          "id": "c",
+          "label": "读取",
+          "role": "output",
+          "layer": 2,
+          "group": "mapping",
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "a",
+          "to": "b",
+          "evidence": []
+        },
+        {
+          "from": "b",
+          "to": "c"
+        },
+        {
+          "from": "a",
+          "to": "c",
+          "dashed": true
+        }
+      ],
+      "groups": [
+        {
+          "id": "mapping",
+          "label": "映射",
+          "tone": "teal"
+        }
+      ]
+    },
+    {
+      "type": "layers",
+      "id": "layers",
+      "title": "抽象层次",
+      "variant": "nested",
+      "items": [
+        {
+          "name": "地址",
+          "keeps": [
+            "顺序"
+          ],
+          "evidence": [
+            "C.L4-6"
+          ]
+        },
+        {
+          "name": "别名",
+          "keeps": [
+            "顺序"
+          ],
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "scale",
+      "id": "scale",
+      "title": "相对范围",
+      "tracks": [
+        {
+          "label": "起点",
+          "start": 0,
+          "end": 50,
+          "tone": "slate",
+          "evidence": [
+            "C.L4-6"
+          ]
+        },
+        {
+          "label": "终点",
+          "start": 10,
+          "end": 60,
+          "tone": "teal",
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ],
+      "illustrative": true,
+      "assumptions": [
+        "仅示意范围"
+      ]
+    },
+    {
+      "type": "matrix",
+      "id": "matrix",
+      "title": "职责对比",
+      "subjects": [
+        "地址",
+        "别名"
+      ],
+      "rows": [
+        {
+          "dimension": "映射",
+          "cells": [
+            {
+              "text": "固定"
+            },
+            {
+              "text": "可变",
+              "tone": "accent"
+            }
+          ],
+          "evidence": [
+            "C.L4-6"
+          ]
+        },
+        {
+          "dimension": "顺序",
+          "cells": [
+            {
+              "text": "固定"
+            },
+            {
+              "text": "可变",
+              "tone": "accent"
+            }
+          ],
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "decision",
+      "id": "decision",
+      "title": "条件",
+      "question": "映射成立？",
+      "branches": [
+        {
+          "when": "是",
+          "action": "保留顺序",
+          "terminal": false,
+          "evidence": [
+            "C.L4-6"
+          ]
+        },
+        {
+          "when": "否",
+          "action": "结束",
+          "terminal": true,
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "type": "text",
+      "id": "lead",
+      "markdown": "别名保留了原文的顺序。",
+      "evidence": [
+        "absent"
+      ]
+    },
+    {
+      "type": "text",
+      "id": "lead",
+      "markdown": "```mermaid\nA-->B\n```",
+      "evidence": [
+        "C.L4-6"
+      ]
+    },
+    {
+      "type": "flowgraph",
+      "id": "flow",
+      "title": "顺序映射",
+      "nodes": [
+        {
+          "id": "a",
+          "label": "别名",
+          "role": "input",
+          "layer": 0,
+          "evidence": [
+            "C.L4-6"
+          ]
+        },
+        {
+          "id": "b",
+          "label": "原顺序",
+          "role": "output",
+          "layer": 1,
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "a",
+          "to": "a"
+        }
+      ]
+    },
+    {
+      "type": "flowgraph",
+      "id": "flow",
+      "title": "顺序映射",
+      "nodes": [
+        {
+          "id": "a",
+          "label": "别名",
+          "role": "text",
+          "layer": 0,
+          "evidence": [
+            "C.L4-6"
+          ]
+        },
+        {
+          "id": "b",
+          "label": "原顺序",
+          "role": "output",
+          "layer": 1,
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "a",
+          "to": "b"
+        }
+      ]
+    },
+    {
+      "type": "flowgraph",
+      "id": "flow",
+      "title": "顺序映射",
+      "nodes": [
+        {
+          "id": "a",
+          "label": "别名",
+          "role": "input",
+          "layer": 0,
+          "evidence": [
+            "C.L4-6"
+          ],
+          "onclick": "action"
+        },
+        {
+          "id": "b",
+          "label": "原顺序",
+          "role": "output",
+          "layer": 1,
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "a",
+          "to": "b"
+        }
+      ]
+    },
+    {
+      "type": "layers",
+      "id": "layers",
+      "title": "抽象层次",
+      "variant": "nested",
+      "items": [
+        {
+          "name": "地址",
+          "keeps": [
+            "长长长长长长长长长长长长长长长"
+          ],
+          "evidence": [
+            "C.L4-6"
+          ]
+        },
+        {
+          "name": "别名",
+          "keeps": [
+            "顺序"
+          ],
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "scale",
+      "id": "scale",
+      "title": "相对范围",
+      "tracks": [
+        {
+          "label": "起点",
+          "start": 0,
+          "end": 50,
+          "tone": "slate",
+          "evidence": [
+            "C.L4-6"
+          ]
+        },
+        {
+          "label": "终点",
+          "start": 10,
+          "end": 60,
+          "tone": "teal",
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ],
+      "illustrative": true,
+      "assumptions": []
+    },
+    {
+      "type": "scale",
+      "id": "scale",
+      "title": "相对范围",
+      "tracks": [
+        {
+          "label": "起点",
+          "start": 0,
+          "end": 0,
+          "tone": "slate",
+          "evidence": [
+            "C.L4-6"
+          ]
+        },
+        {
+          "label": "终点",
+          "start": 10,
+          "end": 60,
+          "tone": "teal",
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ],
+      "illustrative": true,
+      "assumptions": [
+        "仅示意范围"
+      ]
+    },
+    {
+      "type": "matrix",
+      "id": "matrix",
+      "title": "职责对比",
+      "subjects": [
+        "地址",
+        "别名"
+      ],
+      "rows": [
+        {
+          "dimension": "映射",
+          "cells": [],
+          "evidence": [
+            "C.L4-6"
+          ]
+        },
+        {
+          "dimension": "顺序",
+          "cells": [
+            {
+              "text": "固定"
+            },
+            {
+              "text": "可变",
+              "tone": "accent"
+            }
+          ],
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "decision",
+      "id": "decision",
+      "title": "条件",
+      "question": "映射成立？",
+      "branches": [
+        {
+          "when": "是",
+          "action": "保留顺序",
+          "terminal": 1,
+          "evidence": [
+            "C.L4-6"
+          ]
+        },
+        {
+          "when": "否",
+          "action": "结束",
+          "terminal": true,
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "html",
+      "id": "decision",
+      "title": "条件",
+      "question": "映射成立？",
+      "branches": [
+        {
+          "when": "是",
+          "action": "保留顺序",
+          "terminal": false,
+          "evidence": [
+            "C.L4-6"
+          ]
+        },
+        {
+          "when": "否",
+          "action": "结束",
+          "terminal": true,
+          "evidence": [
+            "C.L4-6"
+          ]
+        }
+      ]
+    }
+  ]
+}

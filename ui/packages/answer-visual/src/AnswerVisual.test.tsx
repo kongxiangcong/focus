@@ -11,7 +11,7 @@ import { chart, flow, scope, record, special } from "./fixtures";
 
 afterEach(cleanup);
 
-it("shows the body immediately and renders exact labels, values and missing cells from OpenUI", async () => {
+it("shows the body immediately and renders exact labels, values and missing cells", async () => {
   render(
     <AnswerVisual visual={record([chart])} scope={scope}>
       正文

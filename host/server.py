@@ -232,6 +232,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
             generation = -1
+            explanation_seq = int(self.headers.get('Last-Event-ID', 0) or 0)
             page_generation = -1
             while not service.shutting_down:
                 # Coalesce absolute replacements to at most one frame per 16 ms.
@@ -243,10 +244,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                     break
                 with service.condition:
-                    if generation == service.generation:
+                    if generation == service.generation and explanation_seq == service.explanation_seq:
                         service.condition.wait(timeout=10)
                     if service.shutting_down:
                         break
+                    events = [e for e in service.explanation_events if e['seq'] > explanation_seq]
+                    explanation_seq = service.explanation_seq
                     heartbeat = generation == service.generation
                     update = None if heartbeat else service.text_event(page_generation, generation)
                 # Projection and JSON encoding must not own the session lock.
@@ -267,6 +270,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(b'event: workspace-changed\ndata: {}\n\n')
                     self.wfile.flush()
                     break
+                for event in events:
+                    self.wfile.write((f"id: {event['seq']}\nevent: chunk-explanation\ndata: "
+                                      + json.dumps(event, ensure_ascii=False) + '\n\n').encode())
                 self.wfile.write(frame)
                 self.wfile.flush()
                 if not heartbeat and update is None and not value['ok']:
@@ -468,8 +474,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, data, content_type=content_type,
                            headers=headers)
                 return
-            elif method == 'POST' and len(parts) == 2 and parts[1] == 'chunk-visual':
-                result = service.request_chunk_visual(source_id, self._body())
+            elif method == 'POST' and parts[1:] == ['chunk-explanation']:
+                result = service.request_chunk_explanation(source_id, self._body())
+            elif method == 'POST' and parts[1:] == ['chunk-explanation', 'cancel']:
+                result = service.cancel_chunk_explanation(source_id, self._body().get('taskId'))
             elif method == 'POST' and len(parts) == 2 and parts[1] == 'visual-displayed':
                 result = service.acknowledge_visual(source_id, self._body())
             elif method == 'POST' and len(parts) == 2 and parts[1] == 'discuss':

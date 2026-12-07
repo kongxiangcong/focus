@@ -2,7 +2,7 @@ import { createPortal } from "react-dom";
 import { Fragment } from "react";
 import { NavigationResize } from "./NavigationResize";
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createReaderId, type BlogArtifactName, type BlogArtifactStatus, type BlogRegenerationTarget, type BlogStatus, type IngestionItem, type ProcessingBatch, type SourceDeletionImpact, type LibrarySource, type LibraryTopic, type ReaderHost, type ReaderHostResult, type ReadingPreparationDiagnostic, type ReadingVersion, type ReadingWindow } from "@focus/reader-contracts";
+import { createReaderId, type ChunkExplanationEvent, type BlogArtifactName, type BlogArtifactStatus, type BlogRegenerationTarget, type BlogStatus, type IngestionItem, type ProcessingBatch, type SourceDeletionImpact, type LibrarySource, type LibraryTopic, type ReaderHost, type ReaderHostResult, type ReadingPreparationDiagnostic, type ReadingVersion, type ReadingWindow } from "@focus/reader-contracts";
 import { FocusReader, AgentControls, readingFontSizes, preparationDiagnosticText, preparationFailed as hasPreparationFailure, preparationResumable, preparationStepText, preparationText, useEvidenceNavigation, BookOpen, ChatBubble, DocText, ReaderConfirmation, type ReaderConfirmationInput, type ReadingMode } from "@focus/reader-ui";
 import { BackendSetupPanel } from "./BackendSetupPanel";
 import { WorkspaceSelection } from './WorkspaceSelection';
@@ -97,6 +97,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   const [generation, setGeneration] = useState(0);
   const mounted = useRef(false);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const explanationListener = useRef<((event: ChunkExplanationEvent) => void) | null>(null);
   const unifiedReading = !!host.getSourceDocument;
   const evidenceNavigation = useEvidenceNavigation();
   const cancelEvidenceNavigation = evidenceNavigation.cancel;
@@ -286,7 +287,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
     const unsubscribe = host.subscribe?.(result => {
       streamVersion.current++;
       accept(result, selection.current.generation);
-    });
+    }, event => explanationListener.current?.(event));
     return () => { alive = false; unsubscribe?.(); window.removeEventListener("popstate", pop); requestVersion.current++; };
   }, [host, acceptView, isCurrentSelection, cancelEvidenceNavigation, markConnectionHealthy]);
   useEffect(() => {
@@ -933,7 +934,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
         evidenceNavigation={unifiedReading ? evidenceNavigation : undefined}
         readingSession={{
           view: !unifiedReading || view?.source.sourceId === selection.current.sourceId ? view : null,
-          generation, isCurrent: isCurrentSelection, accept: acceptView,
+          generation, explanationListener, isCurrent: isCurrentSelection, accept: acceptView,
         }} fullscreen={readingFullscreen} onFullscreenChange={setReadingFullscreen} /></div>
     {route === "/library" && <LibraryPage {...{ batches, scoped, statusFilter, setStatusFilter, sourcesFailed, refresh, statusFor, taskInbox, taskBatches, statusText, itemStatusText, continueInbox, controlBatch, sources, unfiledCount, sortingReason, reorderTopic, dragging, setDragging, uploadDisabled, chooseUpload, selectedTopic, managementBusy, host, openManagement, topics, topic, filtered, libraryView, setLibraryView, query, setQuery, setTopic, loading, view, preparationHidden, blogs, setBlogViewer, busy, active, enterReading, preparationFailed, retryPreparation, refreshBlog, moreSource, setMoreSource, moveSource, requestReadingReset, confirmDelete, preparationNotice, activateCandidate, blogArtifacts, blogStatusText, generateBlog, cancelBlog, regenerateBlog, blogRetryLabel }} onTasks={() => setTaskDetails(true)} />}
     {route === "/settings" && <main className="settings-page">

@@ -1,4 +1,4 @@
-import type { ReadingDocument, ReadingOpening, ReadingViewBookmark } from "@focus/reader-contracts";
+import type { ChunkExplanationEvent, ChunkExplanationStart, RequestChunkExplanationInput, ReadingDocument, ReadingOpening, ReadingViewBookmark } from "@focus/reader-contracts";
 import { mergeText } from "./text-stream";
 import { createReaderId, readerFailure, type CreateSourceNoteInput, type CreateHighlightInput, type HighlightOperation,
   type BackendSetupAction, type BackendSetupInput, type BackendSetupResult,
@@ -471,11 +471,21 @@ export class HttpReaderHost implements ReaderHost {
       { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId }) });
   }
 
-  async requestChunkVisual(sourceId: string, input: { planId: string; chunkId: string; readingVersion: number; answerRevision: string }): Promise<void> {
-    const response = await this.fetch(`${this.baseUrl}/library/sources/${encodeURIComponent(sourceId)}/chunk-visual`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
+  async requestChunkExplanation(sourceId: string, input: RequestChunkExplanationInput): Promise<ReaderHostResult<ChunkExplanationStart>> {
+    try {
+      const response = await this.fetch(`${this.baseUrl}/library/sources/${encodeURIComponent(sourceId)}/chunk-explanation`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
+      });
+      const body = await response.json();
+      if (!response.ok || !body.ok) throw new Error(body.error?.message ?? "讲解请求失败");
+      return { ok: true, value: body.value };
+    } catch (error) { return readerFailure("unavailable", String(error), true); }
+  }
+  async cancelChunkExplanation(sourceId: string, taskId: string): Promise<void> {
+    const response = await this.fetch(`${this.baseUrl}/library/sources/${encodeURIComponent(sourceId)}/chunk-explanation/cancel`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ taskId }),
     });
-    if (!response.ok) throw new Error(`Chunk visual request failed (HTTP ${response.status}).`);
+    if (!response.ok) throw new Error("停止讲解失败");
   }
 
   acknowledgeVisual({ sourceId, ...input }: VisualDisplayReport): Promise<ReaderHostResult<ReadingWindow>> {
@@ -709,7 +719,7 @@ export class HttpReaderHost implements ReaderHost {
     }
   }
 
-  subscribe(listener: (result: ReaderHostResult<ReadingWindow>) => void): () => void {
+  subscribe(listener: (result: ReaderHostResult<ReadingWindow>) => void, onChunkExplanation?: (event: ChunkExplanationEvent) => void): () => void {
     let current: ReadingWindow | null = null;
     let closed = false;
     let stream: EventSource;
@@ -729,6 +739,11 @@ export class HttpReaderHost implements ReaderHost {
           current = result.ok ? result.value : null;
           listener(result);
         } catch { listener({ ok: false, error: { code: "invalid-response", message: "任务状态流格式错误", retryable: true } }); }
+      });
+      stream.addEventListener("chunk-explanation", event => {
+        if (closed || stream !== connection || !onChunkExplanation) return;
+        try { onChunkExplanation(JSON.parse((event as MessageEvent).data)); }
+        catch { /* Ignore a malformed explanation frame; keep the snapshot stream alive. */ }
       });
       stream.addEventListener("text", (event) => {
         if (closed || stream !== connection) return;

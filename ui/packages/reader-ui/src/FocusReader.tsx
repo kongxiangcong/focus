@@ -1,3 +1,4 @@
+import { useChunkExplanations } from "./use-chunk-explanations";
 import { useEvidenceNavigation, type EvidenceNavigation } from "./evidence-navigation";
 import type { ReadingSession } from "./reading-session";
 import { preparationFailed, preparationResumable, preparationText } from "./reading-preparation";
@@ -117,6 +118,13 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
   const [structureOpen, setStructureOpen] = useState(false);
   const [viewportChunk, setViewportChunk] = useState<ReaderChunk | null>(null);
   const [view, setView] = useState<ReadingWindow | null>(null);
+  const explanations = useChunkExplanations(host, view?.source.sourceId ?? "", view?.readingVersion);
+  const listener = readingSession?.explanationListener;
+  useLayoutEffect(() => {
+    if (!listener) return;
+    listener.current = explanations.receive;
+    return () => { listener.current = null; };
+  }, [listener, explanations.receive]);
   const paintedTimingRuns = useRef(new Set<string>());
   const [draft, setDraft] = useState("");
   const [uploads, setUploads] = useState<Upload[]>([]);
@@ -251,7 +259,7 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
     });
     const unsubscribe = host.subscribe?.(result => {
       if (result.ok) accept(result.value); else setConnection(result.error.message);
-    });
+    }, explanations.receive);
     return () => { alive.current = false; epoch.current += 1; controller.abort(); unsubscribe?.(); };
   }, [host, managed]);
 
@@ -393,19 +401,7 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
   const lensReview = !!(lensChunk && frontier && lensChunk.planId === frontier.planId && lensChunk.index < frontier.index);
   const latestReading = [...(view?.timeline ?? [])].reverse().find(e => e.kind === "reading");
   const locatedChunk = (mist ? lensChunk : null) ?? viewportChunk ?? reviewChunk ?? (latestReading?.kind === "reading" ? latestReading.chunk : displayed ?? frontier);
-  const visualVersion = visible && view?.answerVisualsEnabled && !showStructure ? view.readingVersion ?? undefined : undefined;
-  const visualChunk = visualVersion && locatedChunk ? readingGroups.find(g => g.chunk && chunkKey(g.chunk) === chunkKey(locatedChunk))?.chunk : null;
-  const visualRevision = visualChunk?.answerRevision;
-  const visualPlan = visualChunk?.planId;
-  const visualChunkId = visualChunk?.chunkId;
-  useEffect(() => {
-    if (!visualVersion || !visualPlan || !visualChunkId || !visualRevision) return;
-    const timer = setTimeout(() => {
-      void host.requestChunkVisual?.(sourceId, { planId: visualPlan, chunkId: visualChunkId, readingVersion: visualVersion,
-        answerRevision: visualRevision }).catch(() => {});
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [host, sourceId, visualVersion, visualPlan, visualChunkId, visualRevision]);
+
   const structurePlanId = frontier?.planId ?? view?.history.at(-1)?.planId;
   const structureChunkId = locatedChunk?.planId === structurePlanId ? locatedChunk?.chunkId : undefined;
   const structureNode = view?.structure?.find(n => n.id === view.outline?.find(c => c.chunkId === structureChunkId)?.nodeId);
@@ -921,7 +917,11 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
           {group.indexes.filter(index => (entries[index].kind === "message") === discussion).map(index => {
           const e = entries[index];
           const message = e.kind === "message" ? view?.conversation.find(m => m.messageId === e.messageId) : null;
-          const content = e.kind === "reading" ? <ReadingChunk chunk={e.chunk} visualVersion={visualVersion} evidence={chunkEvidence(e.chunk)} onEvidence={openEvidenceAnswer} located={annotations.located.get(group.id)}
+          const content = e.kind === "reading" ? <ReadingChunk chunk={e.chunk}
+            explanationState={explanations.get(e.chunk)}
+            onExplain={view?.answerVisualsEnabled && host.requestChunkExplanation && e.chunk.contentRevision
+              ? force => void explanations.start(e.chunk, force) : undefined}
+            onStopExplanation={() => explanations.stop(e.chunk)} evidence={chunkEvidence(e.chunk)} onEvidence={openEvidenceAnswer} located={annotations.located.get(group.id)}
             sharedNotes={projectedNotes.get(group.id)}
             bodyRef={finishGroup?.id === group.id ? completion.body : undefined}
             afterBody={finishGroup?.id === group.id && completion.inline &&

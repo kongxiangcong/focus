@@ -60,3 +60,5 @@ export function AnswerVisual({ children, ...props }: AnswerVisualProps) {
     </>
   );
 }
+
+export { ChunkExplanation } from "./ChunkExplanation";

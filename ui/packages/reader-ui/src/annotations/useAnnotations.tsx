@@ -186,7 +186,7 @@ export function useAnnotations({ host, view, accept, stream, groups, onReference
     if (!selection?.rangeCount || selection.isCollapsed || !selection.toString().trim()) { invalidSelection(); return; }
     const range = selection.getRangeAt(0), startElement = range.startContainer.nodeType === 1 ? range.startContainer as Element : range.startContainer.parentElement;
     const article = startElement?.closest<HTMLElement>(".focus-reading"), root = startElement?.closest<HTMLElement>(".focus-markdown");
-    if (!article || !root || !stream.current?.contains(article) || !root.contains(range.endContainer)) { invalidSelection(); return; }
+    if (!article || !root || root.closest("[data-anno-ui]") || !stream.current?.contains(article) || !root.contains(range.endContainer)) { invalidSelection(); return; }
     const group = article.closest<HTMLElement>("[data-reading-group]")?.dataset.readingGroup;
     const chunk = latest.current.groups.find(item => item.id === group)?.chunk;
     if (!chunk) { invalidSelection(); return; }
