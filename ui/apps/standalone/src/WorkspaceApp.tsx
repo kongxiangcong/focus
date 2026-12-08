@@ -3,7 +3,7 @@ import { Fragment } from "react";
 import { NavigationResize } from "./NavigationResize";
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createReaderId, type ChunkExplanationEvent, type BlogArtifactName, type BlogArtifactStatus, type BlogRegenerationTarget, type BlogStatus, type IngestionItem, type ProcessingBatch, type SourceDeletionImpact, type LibrarySource, type LibraryTopic, type ReaderHost, type ReaderHostResult, type ReadingPreparationDiagnostic, type ReadingVersion, type ReadingWindow } from "@focus/reader-contracts";
-import { FocusReader, AgentControls, readingFontSizes, preparationDiagnosticText, preparationFailed as hasPreparationFailure, preparationResumable, preparationStepText, preparationText, useEvidenceNavigation, BookOpen, ChatBubble, DocText, ReaderConfirmation, type ReaderConfirmationInput, type ReadingMode } from "@focus/reader-ui";
+import { FocusReader, AgentControls, readingFontSizes, preparationDiagnosticText, preparationFailed as hasPreparationFailure, preparationResumable, selectedReadingReady, preparationStageCount, preparationStepText, preparationText, useEvidenceNavigation, BookOpen, ChatBubble, DocText, ReaderConfirmation, type ReaderConfirmationInput, type ReadingMode } from "@focus/reader-ui";
 import { BackendSetupPanel } from "./BackendSetupPanel";
 import { WorkspaceSelection } from './WorkspaceSelection';
 import { UploadTopicPicker } from "./UploadTopicPicker";
@@ -14,6 +14,7 @@ import { AppearanceThemePicker } from "./AppearanceThemePicker";
 import { LibraryToolbar } from "./library/LibraryToolbar";
 import { LibraryPage } from "./library/LibraryPage";
 import { ingestionFormat } from "./library/ingestion-format";
+import { UploadProgress } from "./library/UploadProgress";
 import { matchesStatus, sourceStatus, type StatusFilter } from "./library/source-status";
 import { UNFILED, sortingDisabledReason } from "./library/topic-view";
 
@@ -210,6 +211,14 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
     const timer = setTimeout(() => setAppearanceFeedback(null), 1800);
     return () => clearTimeout(timer);
   }, [fontSize, readingFont, theme, accent, reducedMotion]);
+  const currentSourceId = view?.source.sourceId;
+  const readingBlocked = !!(view?.unifiedPreparation && currentSourceId && !selectedReadingReady(view.preparations?.[currentSourceId]));
+  useLayoutEffect(() => {
+    if (route !== "/reading" || !readingBlocked) return;
+    history.replaceState(null, "", "/library");
+    setRoute("/library");
+  }, [route, readingBlocked]);
+
   function navigate(next: Route) {
     if (next !== "/reading") cancelEvidenceNavigation();
     history.pushState(null, "", next);
@@ -377,7 +386,8 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
       if (!isCurrentSelection(started, sourceId)) return;
       if (!result.ok) { failed(result.error.message); return; }
       acceptView(result.value, started);
-      if (viewRef.current?.source.sourceId === sourceId) navigate("/reading");
+      const selected = viewRef.current;
+      if (selected?.source.sourceId === sourceId && (!selected.unifiedPreparation || selectedReadingReady(selected.preparations?.[sourceId]))) navigate("/reading");
     } catch (failure) { failed(String(failure)); }
   }
   function preparationHidden(sourceId: string) {
@@ -401,7 +411,9 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   }
   async function retryPreparation(sourceId: string) {
     const prepared = view?.preparations?.[sourceId];
-    if (prepared && preparationResumable(prepared) && host.resumePreparation) {
+    if (!prepared && host.openSource) {
+      await operate("准备阅读", () => identified(`open:${sourceId}`, id => host.openSource!(sourceId, id)));
+    } else if (prepared && preparationResumable(prepared) && host.resumePreparation) {
       await operate("准备阅读", () => identified(`resume:${sourceId}`, id => host.resumePreparation!(sourceId, id)));
     } else if (host.replanSource) {
       await operate("准备阅读", () => identified(`replan:${sourceId}`, id => host.replanSource!(sourceId, id)));
@@ -410,6 +422,14 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   function preparationStage(sourceId: string, stage: string) {
     const prepared = view?.preparations?.[sourceId];
     return prepared?.document_batch && prepared.status === "running" ? preparationText(prepared) : preparationStepText(stage);
+  }
+  function taskProgress(item: NonNullable<ReadingWindow["workItems"]>[number]) {
+    if (item.kind === "preparation" && item.phase === "running") {
+      const count = preparationStageCount(view?.preparations?.[item.targetId]);
+      return <progress aria-label={workLabel(item)} value={count?.completed} max={count?.total} />;
+    }
+    return item.kind !== "preparation" && typeof item.percent === "number" &&
+      <progress aria-label={workLabel(item)} max={100} value={item.percent} />;
   }
   function preparationNotice(sourceId: string, showFindings = false) {
     const prepared = view?.preparations?.[sourceId];
@@ -424,6 +444,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
     </section>;
   }
   async function enterReading(sourceId: string) {
+    if (!view || (view.unifiedPreparation && host.getSourceDocument && !selectedReadingReady(view.preparations?.[sourceId]))) return;
     if (host.getSourceDocument && host.selectDiscussionSource) {
       await discuss(sourceId);
       return;
@@ -781,9 +802,9 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
         ["/settings", "设置", <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.5M8 12.3v1.5M2.2 8h1.5M12.3 8h1.5M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9 11 5M5 11l-1.1 1.1"/></svg>],
       ] as const).map(([path, title, icon]) =>
         <Fragment key={path}>
-          <a href={path} aria-label={title} title={navCollapsed ? title : undefined} aria-current={route === path ? "page" : undefined}
+          <a href={path === "/reading" && readingBlocked ? undefined : path} aria-disabled={path === "/reading" && readingBlocked || undefined} aria-label={title} title={navCollapsed ? title : undefined} aria-current={route === path ? "page" : undefined}
             data-branch-active={path === "/reading" && route === "/reading" && readingBranchOpen && !!host.getSourceDocument ? "true" : undefined}
-            onClick={e => { e.preventDefault(); if (path === "/reading") setReadingBranchOpen(true); navigate(path); }}>
+            onClick={e => { e.preventDefault(); if (path === "/reading" && readingBlocked) return; if (path === "/reading") setReadingBranchOpen(true); navigate(path); }}>
             <span className="workspace-nav-icon" aria-hidden="true">{icon}</span><span className="workspace-nav-label">{title}</span>
           </a>
           {path === "/reading" && route === path && host.getSourceDocument && <div className="reading-branch" data-open={readingBranchOpen}>
@@ -826,7 +847,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
         {taskWork.length === 0 && taskBatches.length === 0 && taskInbox.length === 0 && <p>没有进行中或待处理的任务。</p>}
         {taskWork.map(item => <div key={item.id}><span>{workLabel(item)}{item.kind === "preparation" && preparationFailed(item.targetId) ? "" : ` · ${{ running: "进行中", approval: "待确认", needs_action: "待处理", error: "待查看" }[item.phase]}`}</span>
           {item.stage && <small>{item.kind === "preparation" ? preparationStage(item.targetId, item.stage) : item.kind === "blog" ? (item.stage === "html" ? "生成 HTML" : "生成带读博客") : item.stage}</small>}
-          {typeof item.percent === "number" && <progress aria-label={workLabel(item)} max={100} value={item.percent} />}
+          {taskProgress(item)}
           {item.error && (item.kind !== "preparation" || !view?.preparations?.[item.targetId]) && <p role="alert">{item.error}</p>}
           {item.cancellable && item.phase !== "approval" && <button disabled={!!busy} onClick={() => void stopWork(item)}>{item.kind === "preparation" ? "取消准备" : "停止此任务"}</button>}
           {item.kind === "preparation" && preparationFailed(item.targetId) && preparationNotice(item.targetId)}
@@ -843,6 +864,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
         {batch.items.map(item => <div className="library-inbox-item" data-task-item-id={item.itemId} tabIndex={-1} data-status={item.ingestionStatus === "failed" ? "failed" : item.status} key={item.itemId}>
           <strong>{item.fileName}</strong><span>{itemStatusText[item.status]}</span>{item.sourceTitle && <small>{item.sourceTitle}</small>}
           <small>{item.status === "deleted" ? "原处理授权已失效" : item.ingestionStatus === "completed" ? "解析完成" : "解析：" + (statusText[item.ingestionStatus as IngestionItem["status"]] ?? "待处理")}{item.blog ? " · 博客：" + ({ running: "生成中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" }[item.blog.runStatus ?? ""] ?? "待生成") : ""}</small>
+          {item.ingestionStatus === "processing" && <UploadProgress item={item} />}
           {item.parserBackend && <small>{item.parserBackend === "local-mineru" ? "本地 MinerU" : "远端 MinerU API"}{item.selectionReason ? ` · ${item.selectionReason}` : ""}{item.parserProgress?.status ? ` · ${parserStatusText[item.parserProgress.status] ?? item.parserProgress.status}` : ""}{typeof item.parserProgress?.percent === "number" ? ` · ${Math.round(item.parserProgress.percent)}%` : ""}</small>}
           {item.error && <p>{item.error.message}</p>}
           <PreparationFindings findings={item.error?.diagnostics} />
@@ -858,6 +880,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
       </article></details>)}</section>}
       {taskInbox.length > 0 && <section className="library-inbox" aria-label="Inbox"><div className="library-inbox-heading"><h2>单项上传</h2><button disabled={!!busy} onClick={() => void refresh()}>刷新状态</button></div>{taskInbox.map(item => <article key={item.itemId} className="library-inbox-item" data-task-item-id={item.itemId} tabIndex={-1} data-status={item.status}>
         <div><strong>{item.fileName}</strong><span>{statusText[item.status]}</span>{item.sourceTitle && <small>{item.sourceTitle}</small>}<small>{item.topicTitle ?? topics.find(t => t.topicId === item.topicId)?.title ?? "不关联专题"}</small></div>
+        {item.status === "processing" && <UploadProgress item={item} />}
         {item.parserBackend && <p role="status">{item.parserBackend === "local-mineru" ? "本地 MinerU" : "远端 MinerU API"}{item.selectionReason ? ` · ${item.selectionReason}` : ""}{item.parserProgress?.status ? ` · ${parserStatusText[item.parserProgress.status] ?? item.parserProgress.status}` : ""}{typeof item.parserProgress?.percent === "number" ? ` · ${Math.round(item.parserProgress.percent)}%` : ""}</p>}
         {item.status === "awaiting_confirmation" && <div className="inbox-confirmation"><p>PDF 由服务器自动选择本地 MinerU 或远端 MinerU API。HTML 和 Markdown 在本地解析。</p>
           <button className="workspace-primary" disabled={!!busy} onClick={() => void confirmAndStart(item)}>{view?.unifiedPreparation ? "上传并准备阅读" : ingestionFormat(item.fileName) === "Markdown" ? "导入 Markdown" : "开始解析并生成博客"}</button></div>}
@@ -889,7 +912,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
     {readingFullscreen && readingManagement}
     {route === "/reading" && readingFullscreen && <button type="button" className="reading-fullscreen-exit"
       aria-label="关闭全屏模式" title="退出全屏" onClick={() => setReadingFullscreen(false)}>×</button>}
-    {(readingVisited || route === "/reading") && <div className="workspace-reading" hidden={route !== "/reading"}>
+    {view && !readingBlocked && (readingVisited || route === "/reading") && <div className="workspace-reading" hidden={route !== "/reading"}>
       <FocusReader
         renderModeNavigation={(mode, select, disabled) => <>
           {branchSlot && createPortal(([

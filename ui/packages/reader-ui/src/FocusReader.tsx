@@ -1,7 +1,7 @@
 import { useChunkExplanations } from "./use-chunk-explanations";
 import { useEvidenceNavigation, type EvidenceNavigation } from "./evidence-navigation";
 import type { ReadingSession } from "./reading-session";
-import { preparationFailed, preparationResumable, preparationText } from "./reading-preparation";
+import { preparationFailed, preparationResumable, selectedReadingReady, preparationText } from "./reading-preparation";
 import { ConversationReader } from "./ConversationReader";
 import { answerEvidenceKey, evidenceBySourceBlock, messageEvidence } from "./source-evidence";
 import { useLatestNotice } from "./latest-notice";
@@ -1093,7 +1093,7 @@ function UnifiedReader(props: FocusReaderProps) {
   const generation = props.readingSession?.generation;
   const preparation = view?.preparations?.[sourceId];
   const hasPlan = !!(view?.navigationCurrent ?? view?.current) || view?.status === "completed";
-  const readyToOpen = !!(preparation?.selected_ready || (preparation?.ready && !preparation.candidate));
+  const readyToOpen = selectedReadingReady(preparation);
   const waiting = !!view?.unifiedPreparation && !!sourceId && !readyToOpen;
   const acceptSession = props.readingSession?.accept;
   const isCurrentSelection = props.readingSession?.isCurrent;

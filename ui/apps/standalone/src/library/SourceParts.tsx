@@ -28,7 +28,9 @@ export function SourceState({ source, status, candidate, bar = true }: Pick<Sour
   return <div className="library-source-status" data-tone={status.tone}>
     <span><i aria-hidden="true" />{status.label}{candidate && <small>新计划可用</small>}</span>
     {operation && <small className="library-source-operation" data-tone={operation.tone}>{operation.label}{operation.detail && ` · ${operation.detail}`}</small>}
-    {bar && <BatteryProgress label={`${source.title} 精读进度`} progress={status.progress} />}
+    {operation?.kind === "preparing" && <progress aria-label={`${source.title} 阅读准备进度`} aria-valuetext={operation.detail}
+      max={operation.count?.total} value={operation.count?.completed} />}
+    {bar && operation?.kind !== "preparing" && <BatteryProgress label={`${source.title} 精读进度`} progress={status.progress} />}
   </div>;
 }
 export function SourceArtifacts({ source, blog, onOverview, onBlog, unified }: Pick<SourceViewProps, "source" | "blog" | "onOverview" | "onBlog" | "unified">) {
