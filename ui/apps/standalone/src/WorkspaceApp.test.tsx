@@ -523,7 +523,7 @@ it("keeps preparation details collapsed while its main action reflects progress"
 it.each([
   ["plan", "running", 0, 0, null, "阅读准备中 · 正在生成计划"],
   ["translate", "running", 9, 10, null, "阅读准备中 · 正在翻译 · 9/10 段"],
-  ["check", "running", 10, 10, null, "阅读准备中 · 正在检查 · 10/10 段"],
+  ["check", "running", 10, 10, null, "阅读准备中 · 正在检查译文"],
   ["translate", "failed", 9, 10, "网络错误", "阅读准备失败 · 网络错误"],
   ["translate", "interrupted", 9, 10, null, "阅读准备已中断"],
 ] as const)("reveals %s/%s preparation only when details are requested", async (step, status, completed, total, error, message) => {
@@ -532,6 +532,10 @@ it.each([
   const card = (await screen.findByRole("heading", { name: "A Paper" })).closest("article")!;
   expect(within(card).getByRole("button", { name: "A Paper" })).toHaveAttribute("aria-expanded", "false");
   expect(within(card).queryByText(message)).not.toBeInTheDocument();
+  if (step === "check") {
+    const bar = within(card).getByRole("progressbar", { name: "A Paper 阅读准备进度" });
+    expect(bar).not.toHaveAttribute("value");
+  }
   fireEvent.click(within(card).getByRole("button", { name: "A Paper" }));
   expect(within(screen.getByRole("complementary", { name: "来源详情" })).getByText(message)).toBeVisible();
 });
@@ -1379,14 +1383,23 @@ it("gates both reading modes on the selected reading version", async () => {
     selectDiscussionSource: async () => readerSuccess(failed),
     subscribe: listener => { publish = listener; return () => {}; },
   });
-  const conversation = await screen.findByRole("button", { name: "对话" });
-  expect(within(screen.getByRole("region", { name: "对话" })).getByRole("alert")).toHaveTextContent("准备超时");
-  fireEvent.click(screen.getByRole("button", { name: "精读" }));
-  expect(within(screen.getByRole("region", { name: "精读" })).getByRole("alert")).toHaveTextContent("准备超时");
-  await act(async () => publish(readerSuccess(prior)));
-  expect(await screen.findByText("The prior version's first passage.")).toBeVisible();
-  fireEvent.click(conversation);
+  const list = await screen.findByRole("list", { name: "来源" });
+  expect(location.pathname).toBe("/library");
+  expect(within(list).getByRole("button", { name: "阅读" })).toBeDisabled();
+  const preparation = failed.preparations!["a-paper"];
+  await act(async () => publish(readerSuccess({ ...failed, revision: 2, preparations: {
+    "a-paper": { ...preparation, status: "running", step: "translate", completed: 1, total: 3 },
+  } })));
+  const bar = within(list).getByRole("progressbar", { name: "A Paper 阅读准备进度" });
+  expect(bar).toHaveAttribute("value", "1");
+  expect(bar).toHaveAttribute("max", "3");
+  fireEvent.doubleClick(within(list).getByRole("button", { name: "A Paper" }));
+  expect(location.pathname).toBe("/library");
+  await act(async () => publish(readerSuccess({ ...prior, revision: 3 })));
+  expect(within(list).getByRole("button", { name: "阅读" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("link", { name: "阅读" }));
   expect(await screen.findByText("The prior version's original.")).toBeVisible();
+
 });
 
 it("resumes recoverable certification conflicts from the source details", async () => {

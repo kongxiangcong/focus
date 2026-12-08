@@ -1,9 +1,9 @@
 import type { BlogStatus, LibrarySource, ReadingPreparation } from "@focus/reader-contracts";
-import { preparationFailed } from "@focus/reader-ui";
+import { preparationFailed, preparationStageCount, preparationStepText, selectedReadingReady } from "@focus/reader-ui";
 
 export type Phase = "unstarted" | "reading" | "completed";
 export type Tone = "danger" | "accent" | "warning" | "success" | "muted";
-type SourceOperation = { kind: "parseFailed" | "preparing" | "prepFailed"; label: string; tone: Tone; detail?: string };
+type SourceOperation = { kind: "parseFailed" | "preparing" | "prepFailed"; label: string; tone: Tone; detail?: string; count?: { completed: number; total: number } };
 export type SourceStatus = {
   phase: Phase; label: string; tone: Tone;
   progress: { completed: number; total: number };
@@ -28,18 +28,23 @@ export function sourceStatus(source: LibrarySource, preparation?: ReadingPrepara
   const phase = readingPhase(source);
   const total = source.progress.planId ? source.progress.total : 0;
   const completed = phase === "completed" ? total : Math.max(0, Math.min(total - 1, source.progress.completed));
+  const count = preparationStageCount(preparation);
+  const stage = preparationStepText(preparation?.step ?? "");
   const operation: SourceOperation | undefined = source.parseStatus !== "ready" ? { kind: "parseFailed", label: "解析失败", tone: "danger" }
     : preparation?.status === "running" && !preparation.selected_ready
-      ? { kind: "preparing", label: "准备中", tone: "accent", detail: `${preparation.completed}/${preparation.total} 段` }
+      ? { kind: "preparing", label: "准备中", tone: "accent", detail: count ? `${stage} · ${count.completed}/${count.total} ${count.unit}` : stage, count }
     : preparationFailed(preparation) && !preparation?.selected_ready && !hidden ? { kind: "prepFailed", label: "准备失败", tone: "warning" }
     : undefined;
   return { phase, ...phases[phase], progress: { completed, total }, operation };
 }
 
-export function primaryAction(source: LibrarySource, preparation: ReadingPreparation | undefined, hidden: boolean, options: { busy: string; active: boolean; canOpen: boolean; direct?: boolean }) {
+export function primaryAction(source: LibrarySource, preparation: ReadingPreparation | undefined, hidden: boolean, options: { busy: string; active: boolean; canOpen: boolean; direct?: boolean; unifiedPreparation?: boolean }) {
   const { busy, active, canOpen } = options;
   const title = active ? "请先完成或停止当前问答" : busy ? `${busy}中` : undefined;
   if (source.parseStatus !== "ready") return { kind: "inspect" as const, label: "查看问题", disabled: false, title: undefined };
+  if (options.direct && options.unifiedPreparation && !selectedReadingReady(preparation)) {
+    return { kind: "read" as const, label: "阅读", disabled: true, title: "当前版本完成阅读准备后即可打开" };
+  }
   if (options.direct) return { kind: "read" as const, label: "阅读", disabled: !!busy || active || !canOpen, title };
   const running = preparation?.status === "running" && !preparation.selected_ready;
   const phase = readingPhase(source);

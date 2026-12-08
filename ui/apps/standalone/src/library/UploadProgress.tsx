@@ -11,13 +11,19 @@ export function UploadProgress({ item, blog }: { item?: Item; blog?: BlogStatus 
   let percent: number | undefined;
   if (item && parsing && parsing !== "completed") {
     const progress = item.parserProgress;
-    if (["confirmed", "awaiting_confirmation"].includes(parsing) || progress?.status === "queued" && parsing === "processing") {
+    if (parsing === "awaiting_confirmation") {
+      label = "等待确认";
+    } else if (parsing === "confirmed" || parsing === "processing" && ["queued", "pending"].includes(progress?.status ?? "")) {
+      active = true;
       label = "排队中";
     } else if (parsing === "processing") {
       active = true;
       percent = typeof progress?.percent === "number" && Number.isFinite(progress.percent)
         ? Math.max(0, Math.min(100, Math.round(progress.percent))) : undefined;
-      label = percent === undefined ? "解析中" : `解析中 ${percent}%`;
+      const stage = progress?.status === "waiting-file" ? "等待上传原件"
+        : progress?.status === "converting" ? "正在转换文档"
+        : progress?.status === "done" ? "正在整理解析结果" : "解析中";
+      label = percent === undefined ? stage : `${stage} ${percent}%`;
     } else {
       label = "解析未完成";
     }

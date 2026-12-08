@@ -357,6 +357,19 @@ class BlogValidatorTests(unittest.TestCase):
 
                     self.assertTrue(checked["ok"], checked["errors"])
 
+    def test_draft_can_quote_an_undecided_value_without_accepting_unfilled_fields(self):
+        self._fill()
+        source = self.bundle / "content.md"
+        source.write_text(source.read_text() + "\nOutput format: TBD.\n")
+        article = self.blog / "blog.md"
+        text = article.read_text() + "\n原草案将此值列为 `TBD`，配置位为 `OP[2]`。\n"
+        article.write_text(text)
+        checked = validate_blog_candidate(self.blog, bundle=self.bundle)
+        self.assertTrue(checked["ok"], checked["errors"])
+        article.write_text(text + "\nTBD\n")
+        self.assertFalse(validate_blog_candidate(self.blog, bundle=self.bundle)["ok"])
+        self.assertTrue(check_references("`OP[2]` and a real citation [3]", "")[0])
+
     def test_unfilled_placeholders_still_fail_in_both_artifacts(self):
         for filename in ("blog.md", "evidence/evidence-map.md"):
             for label in ("贡献 1：", "贡献 1：……", "### 贡献 1：...", "TODO", "待补", "TBD", "<your-title>", "问题 1：……"):

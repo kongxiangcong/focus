@@ -32,9 +32,12 @@ export function SourceInspector({ source: s, page, presentation, onClose, docked
     <header className="library-inspector-head"><SourceKind source={s} /><button aria-label="关闭详情" onClick={onClose}>×</button></header>
     <div className="library-inspector-body"><h2>{s.displayTitle || s.title}</h2>{s.displayTitle && <p className="library-inspector-original">{s.title}</p>}
       <div className="library-inspector-primary"><SourceState {...presentation} bar={false} />{!host.getSourceDocument && <SourcePrimary {...presentation} solid />}
-        {!host.getSourceDocument && view?.preparations?.[s.sourceId]?.candidate && view.preparations[s.sourceId].ready && <button className="workspace-primary" disabled={!!busy || active || !host.activateReadingCandidate || view.readingRevision === undefined} onClick={() => void activateCandidate(s.sourceId)}>打开新计划</button>}
+        {(!host.getSourceDocument || view?.unifiedPreparation) && view?.preparations?.[s.sourceId]?.candidate && view.preparations[s.sourceId].ready && <button className="workspace-primary" disabled={!!busy || active || !host.activateReadingCandidate || view.readingRevision === undefined} onClick={() => void activateCandidate(s.sourceId)}>打开新计划</button>}
         {!host.getSourceDocument && preparationHidden(s.sourceId) && preparationFailed(s.sourceId) && view?.preparations?.[s.sourceId]?.selected_ready && <button disabled={!!busy || active || (!host.resumePreparation && !host.replanSource)} onClick={() => void retryPreparation(s.sourceId)}>准备阅读</button>}
       </div>
+      {view?.unifiedPreparation && s.parseStatus === "ready" && host.openSource &&
+        (!view.preparations?.[s.sourceId] || (preparationHidden(s.sourceId) && preparationFailed(s.sourceId) && !view.preparations[s.sourceId].selected_ready)) &&
+        <button disabled={!!busy || active} onClick={() => void retryPreparation(s.sourceId)}>准备阅读</button>}
       {(!host.getSourceDocument || !!view?.unifiedPreparation || presentation.status.operation?.kind === "prepFailed") && preparationNotice(s.sourceId, true)}{s.parseStatus !== "ready" && s.error && <p className="library-inspector-error">{s.error}</p>}
       <section className="library-inspector-section" aria-label="专题标签"><h3>专题</h3><SourceMeta source={{ ...s, venue: null, publishedAt: null }} topics={page.topics} onTopic={page.setTopic} /><button disabled={managementBusy || !host.saveSourceDetails} onClick={() => openManagement("source", s.sourceId, s.title)}>编辑</button></section>
       <section className="library-inspector-section library-blog" aria-label={`${s.title} 博客`}><h3>博客</h3>

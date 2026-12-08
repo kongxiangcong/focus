@@ -339,7 +339,8 @@ def _markdown_to_html(markdown: str, image_src) -> str:
             while index < len(lines) and lines[index].strip().startswith(">"):
                 quoted.append(re.sub(r"^\s*>\s?", "", lines[index]))
                 index += 1
-            blocks.append(f"<blockquote>{_markdown_to_html('\n'.join(quoted), image_src)}</blockquote>")
+            quoted_html = _markdown_to_html("\n".join(quoted), image_src)
+            blocks.append(f"<blockquote>{quoted_html}</blockquote>")
             continue
         if re.match(r"^\s*(?:[-*+]|\d+[.)])\s+", line):
             group: list[str] = []
