@@ -12,6 +12,7 @@ from collections import deque
 from datetime import datetime, timezone
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 
 from .backends import DEFAULT_BACKEND, BackendError
@@ -215,10 +216,11 @@ class HostService:
     def changed(self):
         if self.state['displayReading']:
             current = self._safe_state()
-            selected = json.loads((self.workspace / 'state.json').read_text(encoding="utf-8")).get('sources', {}).get(current.get('source_id'), {}) if (self.workspace / 'state.json').is_file() else {}
+            state = _read_document(self.workspace / 'state.json', {})
+            selected = state.get('sources', {}).get(current.get('source_id'), {})
             if current.get('chunk_id') and has_started_reading(selected):
                 receipt = {'sourceId': current['source_id'], 'planId': current['plan_id'], 'chunkId': current['chunk_id']}
-                marker = [receipt, self.core.window().get('readingRevision'), self.state['sessionId']]
+                marker = [receipt, int(state.get('reading_revision', 0)), self.state['sessionId']]
                 if self.state.get('readingMarker') != marker:
                     self._append_reading(receipt)
                     self.state['readingMarker'] = marker
@@ -280,6 +282,8 @@ class HostService:
 
     @reuse_bundle_reads()
     def _project_snapshot(self, *, status_notifications=None):
+        # The overview fallback and task list share one readiness check per projection.
+        preparation_status = cache(self.reading_app.status)
         window = self.core.window()
         discussion_source = self.state.get('discussionSourceId')
         if discussion_source and discussion_source != window['source']['sourceId']:
@@ -314,7 +318,8 @@ class HostService:
                 bool(self.reading_workers.get(note_source) and self.reading_workers[note_source].is_alive()),
             )
             window['articleOverview'] = self._memo_disk(
-                ('article_overview', note_source), overview_stamp, lambda: self.article_overview(note_source)
+                ('article_overview', note_source), overview_stamp,
+                lambda: self.article_overview(note_source, preparation_status=preparation_status)
             )
             overview = window['articleOverview']
             if overview['status'] == 'ready':
@@ -415,7 +420,7 @@ class HostService:
                 bool(self.reading_workers.get(source_id) and self.reading_workers[source_id].is_alive()),
             )
             preparation = self._memo_disk(
-                ('preparation', source_id), prep_stamp, lambda sid=source_id: self.reading_app.status(sid)
+                ('preparation', source_id), prep_stamp, lambda sid=source_id: preparation_status(sid)
             )
             if preparation:
                 preparations[source_id] = {key: preparation.get(key) for key in
@@ -812,7 +817,7 @@ class HostService:
             self._publish_snapshot_locked()
             return {**result, 'status': 'running', 'error': None}
 
-    def article_overview(self, source_id):
+    def article_overview(self, source_id, *, preparation_status=None):
         overview = ArticleOverview(self.workspace, self.reading_app).status(source_id)
         worker = self.reading_workers.get(source_id)
         if worker and worker.is_alive() and overview['status'] != 'ready':
@@ -820,7 +825,7 @@ class HostService:
         if overview['status'] == 'running':
             return {**overview, 'status': 'interrupted', 'error': '准备已中断，请重试。'}
         if overview['status'] == 'missing':
-            preparation = self.reading_app.status(source_id)
+            preparation = (preparation_status or self.reading_app.status)(source_id)
             if preparation and preparation['status'] in ('failed', 'cancelled', 'interrupted'):
                 return {**overview, 'status': preparation['status'], 'error': preparation.get('error')}
         return overview

@@ -4,6 +4,7 @@ import shutil
 import threading
 import unittest
 import uuid
+from unittest.mock import patch
 
 import reading_fixture
 from workspace_fixture import HostService
@@ -55,6 +56,17 @@ class ReadingProgressTests(unittest.TestCase):
         view = self.host.snapshot()
         return {'sourceId': 'fixture-paper', 'planId': view['current']['planId'],
                 'chunkId': view['current']['chunkId'], 'readingRevision': view['readingRevision']}
+
+    def test_continue_projects_window_and_preparation_once(self):
+        receipt = self.receipt()
+        request = uuid.uuid4().hex
+        with patch.object(self.host.core, 'window', wraps=self.host.core.window) as window, patch.object(
+                self.host.reading_app, 'status', wraps=self.host.reading_app.status) as preparation:
+            result = self.host.continue_cached({'receipt': receipt, 'requestId': request})
+            self.assertEqual('chunk-002', result['current']['chunkId'])
+            self.assertEqual(1, window.call_count)
+            self.assertLessEqual(preparation.call_count, 1)
+        self.host.progress_workers[request].join(3)
 
     def test_continue_and_finish_record_exact_chunks_without_runtime(self):
         first = self.receipt()
