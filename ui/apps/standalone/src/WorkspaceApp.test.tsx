@@ -1362,7 +1362,7 @@ it("shows the translation failure in the upload task and source details with the
   expect(within(batch).getByRole("link", { name: "博客" })).toHaveAttribute("href", "/library/sources/a-paper/blog/html");
 });
 
-it("gates both reading modes on the selected reading version", async () => {
+it("keeps the selected original readable while preparation is blocked and switches versions when ready", async () => {
   history.replaceState(null, "", "/reading");
   const current: ReaderChunk = { sourceId: "a-paper", chunkId: "first", planId: "prior-plan", index: 1, total: 3,
     sectionPath: [], sourceLines: [1, 2], sourceMarkdown: "The prior version's first passage.", images: [],
@@ -1373,9 +1373,10 @@ it("gates both reading modes on the selected reading version", async () => {
     preparations: { "a-paper": { ...failed.preparations!["a-paper"], reading_version: 1,
       selected_ready: true, selected_plan_id: "prior-plan", candidate: true } } };
   let publish!: (result: ReaderHostResult<ReadingWindow>) => void;
+  let documentVersion = 2;
   setup([], failed, {
-    getSourceDocument: async sourceId => readerSuccess({ sourceId, readingVersion: 1, bundleVersion: "v1",
-      title: "A Paper", markdown: "The prior version's original.", lineCount: 1 }),
+    getSourceDocument: async sourceId => readerSuccess({ sourceId, readingVersion: documentVersion, bundleVersion: "v1",
+      title: "A Paper", markdown: documentVersion === 2 ? "Selected source text." : "The prior version's original.", lineCount: 1 }),
     selectDiscussionSource: async () => readerSuccess(failed),
     subscribe: listener => { publish = listener; return () => {}; },
   });
@@ -1383,6 +1384,8 @@ it("gates both reading modes on the selected reading version", async () => {
   expect(within(screen.getByRole("region", { name: "对话" })).getByRole("alert")).toHaveTextContent("准备超时");
   fireEvent.click(screen.getByRole("button", { name: "精读" }));
   expect(within(screen.getByRole("region", { name: "精读" })).getByRole("alert")).toHaveTextContent("准备超时");
+  expect(await screen.findByText("Selected source text.")).toBeVisible();
+  documentVersion = 1;
   await act(async () => publish(readerSuccess(prior)));
   expect(await screen.findByText("The prior version's first passage.")).toBeVisible();
   fireEvent.click(conversation);

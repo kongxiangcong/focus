@@ -157,7 +157,7 @@ it("keeps a failed preparation actionable without counting its prepared chunks a
   await loaded();
   fireEvent.click(filters().getByRole("button", { name: "未开始2" }));
   const beta = screen.getByRole("button", { name: "Beta" });
-  expect(beta.closest("article")).toHaveTextContent("准备失败");
+  expect(beta.closest("article")).toHaveTextContent("原文可读 · 精读待准备");
   expect(screen.getByRole("progressbar", { name: "Beta 精读进度" })).toHaveAttribute("aria-valuenow", "0");
   fireEvent.click(beta);
   const inspector = screen.getByRole("complementary", { name: "来源详情" });

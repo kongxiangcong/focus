@@ -13,6 +13,22 @@ from core.source_translation import SourceTranslation, TranslationIssue
 
 
 class TranslationMarkupTests(unittest.TestCase):
+    def test_large_quality_review_checks_coverage_for_each_batch(self):
+        from unittest.mock import Mock
+        from host.reading_runtime import AgentReadingRuntime
+        from core.reading_workspace import WorkspaceError
+        runtime = AgentReadingRuntime(None, None)
+        chunks = [{'chunk_id': key, 'source_text': 'x' * 52000} for key in ('first', 'second')]
+        def review(source_id, batch, context, glossary):
+            return {'coverage': [part['chunk_id'] for part in batch], 'blocking': {}, 'advisory': {}}
+        runtime._check_batch = Mock(side_effect=review)
+        result = runtime.check(source_id='source', chunks=chunks, context={}, glossary=[])
+        self.assertEqual(['first', 'second'], result['coverage'])
+        self.assertEqual(2, runtime._check_batch.call_count)
+        runtime._check_batch = Mock(return_value=review('source', [], {}, []))
+        with self.assertRaises(WorkspaceError):
+            runtime.check(source_id='source', chunks=chunks, context={}, glossary=[])
+
     def test_one_missing_formula_and_one_replaced_image_do_not_shift_matching_content(self):
         original = ('Use $x$ and $y$.\n![Figure](images/right.png)\n\n'
                     '$$\na=b+c\n$$\n\n`print(x)` and $z$.')
@@ -221,6 +237,26 @@ class UnifiedPreparationTests(unittest.TestCase):
         finally:
             self.reading.continue_context.set()
             self.reading.continue_check.set()
+
+    def test_retry_only_requests_invalid_segment(self):
+        runtime = PausedReading()
+        batches = []
+        def translate(**kwargs):
+            batch = runtime_translate(**kwargs)
+            batches.append([part['source_text'] for part in kwargs['segments']])
+            if len(batches) == 1:
+                batch[-1]['text'] = '丢失公式'
+            return batch
+        runtime_translate = runtime.translate_document
+        runtime.translate_document = translate
+        self.use_runtime(runtime)
+        route = self.upload('retry-segment.md', b'# Demonstration\n\nKeep $x$.')
+        runtime.continue_context.set()
+        runtime.continue_check.set()
+        self.assertEqual('ready', self.wait_ready(route)['status'])
+        self.assertEqual([['# Demonstration', 'Keep $x$.'], ['Keep $x$.']], batches)
+        segments = self.request('GET', route + '/document')['translation']['segments']
+        self.assertEqual(['# 演示', 'Keep $x$.'], [part['text'] for part in segments])
 
     def test_batch_retry_and_resume_after_host_restart(self):
         from core.reading_workspace import WorkspaceError

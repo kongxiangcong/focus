@@ -6,6 +6,7 @@ candidate before it can become a Workspace artifact.
 import json
 from core.reading_application import ReadingExternalError
 from core.source_translation import TranslationIssue
+from core.translation_quality import SEVERITIES, normalize_quality_report
 from .candidates import CandidateJSONError, CandidateTransportError, CandidateTurns
 
 
@@ -121,7 +122,10 @@ class AgentReadingRuntime:
             'Copy each id verbatim. Keep each segment’s meaning within its own translated text. '
             'Use whole-source context and glossary for terminology and references. Preserve Markdown syntax, '
             'heading depth, list markers, math, code, links, image paths, and Chinese text. '
-            'Correct any validation error described in feedback.',
+            'Copy math delimiters and their contents, code, and image destinations verbatim. Preserve numeric '
+            'units and qualifiers as stated on these lines (e.g. 1M versus exactly 1,000,000). Keep the scope '
+            'of claims intact. Keep each formula occurrence in its source order: if Chinese word order would move '
+            'a condition ahead of a definition, split the sentence instead. Correct any validation error in feedback.',
             {'source_id': source_id, 'segments': segments, 'context': context, 'glossary': glossary, 'feedback': feedback})
 
     def translate(self, *, source_id, chunk, context, glossary, neighbors, issue):
@@ -145,6 +149,29 @@ class AgentReadingRuntime:
         return value
 
     def check(self, *, source_id, chunks, context, glossary):
+        # Each chunk carries the source, translation and exact segment evidence.
+        # Long standards can exceed a model turn even though their PDF parsed successfully.
+        batches = [[]]
+        size = 0
+        for chunk in chunks:
+            chunk_size = len(json.dumps(chunk, ensure_ascii=False).encode())
+            if batches[-1] and size + chunk_size > 96000:
+                batches.append([])
+                size = 0
+            batches[-1].append(chunk)
+            size += chunk_size
+        if len(batches) == 1:
+            return self._check_batch(source_id, chunks, context, glossary)
+        combined = {severity: {} for severity in SEVERITIES}
+        combined['coverage'] = []
+        for batch in batches:
+            report = normalize_quality_report(self._check_batch(source_id, batch, context, glossary), batch)
+            for severity in SEVERITIES:
+                combined[severity].update(report[severity])
+            combined['coverage'].extend(report['coverage'])
+        return combined
+
+    def _check_batch(self, source_id, chunks, context, glossary):
         return self._candidate('Check all chunks for omissions, terminology, referents, formulas, figure captions '
             'and cross-chunk continuity by comparing each translation with its supplied source_text. '
             'When localize_issues is present, locate only those existing blocking findings. Return a finding only '

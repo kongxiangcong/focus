@@ -2,6 +2,7 @@ import { useChunkExplanations } from "./use-chunk-explanations";
 import { useEvidenceNavigation, type EvidenceNavigation } from "./evidence-navigation";
 import type { ReadingSession } from "./reading-session";
 import { preparationFailed, preparationResumable, preparationText } from "./reading-preparation";
+import { MarkdownContent } from "./MarkdownContent";
 import { ConversationReader } from "./ConversationReader";
 import { answerEvidenceKey, evidenceBySourceBlock, messageEvidence } from "./source-evidence";
 import { useLatestNotice } from "./latest-notice";
@@ -1073,6 +1074,40 @@ function readSavedMode(hasBlog: boolean): ReadingMode {
   return "chat";
 }
 
+function PreparationOriginal({ host, view }: { host: ReaderHost; view: ReadingWindow }) {
+  const { sourceId } = view.source;
+  const [document, setDocument] = useState<ReadingDocument | null>(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let current = true;
+    async function load() {
+      try {
+        const result = await host.getSourceDocument!(sourceId);
+        if (!current) return;
+        if (!result.ok) throw new Error(result.error.message);
+        const doc = result.value;
+        if (doc.sourceId !== sourceId || (view.sourceBundleVersion && doc.bundleVersion !== view.sourceBundleVersion) ||
+            (view.readingVersion !== undefined && doc.readingVersion !== undefined && doc.readingVersion !== view.readingVersion)) {
+          throw new Error("原文版本已变化，请重新载入。");
+        }
+        setDocument(doc);
+      } catch (reason) {
+        if (current) setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    }
+    void load();
+    return () => { current = false; };
+  }, [host, sourceId, view.sourceBundleVersion, view.readingVersion, attempt]);
+  if (error) return <p role="status">{error} <button onClick={() => { setError(""); setAttempt(n => n + 1); }}>重新载入原文</button></p>;
+  if (!document) return <p role="status">正在载入原文…</p>;
+  return <AssetInstanceContext.Provider value={view.workspace?.instanceId}>
+    <article className="preparation-original" lang={document.language} aria-label="文章原文">
+      <MarkdownContent text={document.markdown} sourceId={sourceId} bundleVersion={document.bundleVersion} inlineFigures />
+    </article>
+  </AssetInstanceContext.Provider>;
+}
+
 function UnifiedReader(props: FocusReaderProps) {
   const hasBlog = !!props.renderBlog;
   const localNavigation = useEvidenceNavigation();
@@ -1219,15 +1254,18 @@ function UnifiedReader(props: FocusReaderProps) {
               }
             }}>{value === "chunks" ? "逐段精读" : modeLabel(value)}</button>)}
         </div>}
-    <div id="reading-mode-panel" className="reading-mode-panel" role={props.renderModeNavigation ? "region" : "tabpanel"} aria-label={modeLabel(mode)} aria-busy={busy || (waiting && preparing)}>
-      {waiting && mode !== "blog" && <section className="reading-preparation" aria-label="阅读准备">
+    <div id="reading-mode-panel" className="reading-mode-panel" role={props.renderModeNavigation ? "region" : "tabpanel"} aria-label={modeLabel(mode)} aria-busy={busy}>
+      {waiting && mode !== "blog" && <div className="preparation-preview"><section className="reading-preparation" aria-label="阅读准备">
+        {prepFailed && <strong>可继续阅读下方原文</strong>}
         <p role={prepFailed ? "alert" : "status"}>{canActivate ? "新计划已就绪" : preparation ? preparationText(preparation, "阅读") : "等待准备阅读"}</p>
         {failure && <p role="alert">{failure.message}</p>}
         {activate}
         {!preparing && !canActivate && prepare && <button type="button" disabled={busy} onClick={
           () => void run("重试准备", requestId => prepare.call(props.host, sourceId, requestId))
         }>{prepFailed || failure ? "重试准备" : "准备阅读"}</button>}
-      </section>}
+      </section>
+        {view && <PreparationOriginal key={JSON.stringify([generation, view.workspace?.instanceId, sourceId, view.sourceBundleVersion, view.readingVersion])} host={props.host} view={view} />}
+      </div>}
       {mounted.chunks && !waiting && <div className="reading-mode-layer" hidden={mode !== "chunks"}>
         {failure && <div className="source-reader-error" role="alert">{failure.message}<button type="button" onClick={failure.retry}>{failure.label}</button><button type="button" aria-label="关闭错误" onClick={() => setFailure(null)}>×</button></div>}
         {activate}

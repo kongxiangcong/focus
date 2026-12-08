@@ -26,6 +26,7 @@ from .reading_workspace import (
     validate_source_id,
 )
 
+from .source_markdown import verbatim_ranges
 from .source_provenance import SOURCE_ORIGINALS, bundle_fingerprint
 
 
@@ -384,7 +385,16 @@ def check_references(blog_text: str, bundle_text: str) -> tuple[list[str], list[
         if not text.strip():
             continue
         entries = _bibliography_entries(text)
-        cited = {int(value) for value in CITATION_MARKER.findall(text)}
+        # Bracketed bit indices inside Markdown code are literal hardware notation.
+        literal_ranges = sorted(verbatim_ranges(text))
+        literal = iter(literal_ranges)
+        span = next(literal, None)
+        cited = set()
+        for marker in CITATION_MARKER.finditer(text):
+            while span and span[1] <= marker.start():
+                span = next(literal, None)
+            if not span or marker.start() < span[0]:
+                cited.add(int(marker.group(1)))
         missing = sorted(number for number in cited if number not in entries and number <= MAX_REFERENCE_INDEX)
         if missing:
             errors.append(f"{label} cites {', '.join(f'[{number}]' for number in missing)} with no matching reference entry")
@@ -505,8 +515,13 @@ def validate_blog_candidate(
 
     evidence_text = _read_text(evidence_map)
     blog_text = _read_text(blog_dir / "blog.md")
+    bundle_text = _read_text(Path(bundle).resolve() / "content.md") if bundle is not None else ""
+    placeholder_text = evidence_text + "\n" + blog_text
+    if re.search(r"\bTBD\b", bundle_text):
+        # An explicitly quoted source value can be evidence in a draft standard.
+        placeholder_text = re.sub(r"(?:`TBD`|“TBD”|「TBD」)", "", placeholder_text)
     placeholders = sorted(
-        {item for item in PLACEHOLDERS if item in evidence_text or item in blog_text}
+        {item for item in PLACEHOLDERS if item in placeholder_text}
         | set(EMPTY_CONTRIBUTION.findall(evidence_text))
         | set(EMPTY_CONTRIBUTION.findall(blog_text))
     )
@@ -520,7 +535,6 @@ def validate_blog_candidate(
     errors.extend(image_errors)
     warnings.extend(image_warnings)
 
-    bundle_text = _read_text(Path(bundle).resolve() / "content.md") if bundle is not None else ""
     reference_errors, reference_warnings = check_references(blog_text, bundle_text)
     errors.extend(reference_errors)
     warnings.extend(reference_warnings)

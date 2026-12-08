@@ -13,7 +13,7 @@ it.each([
   ["completed", { ...planned, progress: { ...planned.progress, completed: 4, chunkId: null } }, undefined, false, "completed", 4, 4, undefined],
   ["legacy completion", { ...planned, readingStatus: "completed" as const }, undefined, false, "unstarted", 0, 4, undefined],
   ["preparing", planned, prep, false, "unstarted", 0, 4, "准备中"],
-  ["failed", planned, { ...prep, status: "failed" as const }, false, "unstarted", 0, 4, "准备失败"],
+  ["failed", planned, { ...prep, status: "failed" as const }, false, "unstarted", 0, 4, "原文可读 · 精读待准备"],
   ["dismissed failure", planned, { ...prep, status: "failed" as const }, true, "unstarted", 0, 4, undefined],
   ["invalid", { ...source, parseStatus: "invalid" as const }, prep, false, "unstarted", 0, 0, "解析失败"],
 ])("projects reading and operational status for %s", (_name, s, p, hidden, phase, completed, total, operation) => {

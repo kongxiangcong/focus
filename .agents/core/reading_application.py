@@ -2052,10 +2052,8 @@ class ReadingApplication:
         return self.core.commit_glossary_translation(identity, self.core._document_revision(document, asset), candidates)
 
     def _translate_document_batch(self, run, document, translate, glossary, segments, identity, progress, notify):
-        batch = [{"id": segment["id"], "block_ids": segment["blockIds"],
-                  "source_lines": segment["sourceLines"],
-                  "source_text": document.source.markdown[slice(*segment["sourceOffsets"])]}
-                 for segment in segments]
+        pending = list(segments)
+        approved = {}
         feedback = None
         for retry in range(3):
             state = {**progress, "retry_count": retry, "action": "retry" if retry else "generate"}
@@ -2064,19 +2062,43 @@ class ReadingApplication:
                 state["message"] = feedback["message"]
             self.core.document_batch_progress(identity, state)
             notify()
+            batch = [{"id": segment["id"], "block_ids": segment["blockIds"],
+                      "source_lines": segment["sourceLines"],
+                      "source_text": document.source.markdown[slice(*segment["sourceOffsets"])]}
+                     for segment in pending]
             result = None
             try:
                 result = self._call(run, translate, source_id=run["source_id"], segments=batch,
                                     context=run["context"], glossary=glossary, feedback=feedback)
-                document.add_candidates(segments, result)
-                return [{"id": s["id"], "text": s["text"]} for s in segments]
+                if isinstance(result, list) and len(result) == len(pending) and all(
+                        isinstance(item, dict) and item.get("id") == part["id"] for part, item in zip(pending, result)):
+                    # Keep validated siblings in memory. Only a complete batch becomes a durable checkpoint.
+                    rejected = []
+                    first_error = None
+                    for part, item in zip(pending, result):
+                        try:
+                            document.add_candidates([dict(part)], [item])
+                        except TranslationIssue as issue:
+                            rejected.append(part)
+                            if first_error is None:
+                                first_error = issue
+                        else:
+                            approved[part["id"]] = item
+                    if first_error is not None:
+                        pending = rejected
+                        raise first_error
+                    candidates = [approved[part["id"]] for part in segments]
+                    document.add_candidates(segments, candidates)
+                    return [{"id": s["id"], "text": s["text"]} for s in segments]
+                # Shape and order errors cannot be assigned to a segment safely.
+                document.add_candidates(pending, result)
             except TranslationIssue as exc:
                 feedback = {"issue": exc.issue, "message": str(exc)}
                 if isinstance(result, list):
                     segment_id = exc.issue.get("segment_id")
-                    rejected = next((c for c in result if isinstance(c, dict) and c.get("id") == segment_id), None)
-                    if rejected:
-                        feedback["rejected_text"] = rejected.get("text")
+                    rejected_item = next((c for c in result if isinstance(c, dict) and c.get("id") == segment_id), None)
+                    if rejected_item:
+                        feedback["rejected_text"] = rejected_item.get("text")
                 if retry == 2:
                     self.core.document_batch_progress(identity, {**state, "action": "failed",
                                                       "issue": exc.issue, "message": str(exc)})

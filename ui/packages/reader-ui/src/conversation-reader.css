@@ -234,3 +234,6 @@
 .paper-view-controls button { min-height:26px; padding:0 10px; border-radius:6px; color:var(--reader-secondary); font-size:13px; }
 .paper-view-controls button[aria-pressed=true] { color:var(--reader-ink); background:var(--reader-selected); font-weight:600; }
 .answer-evidence-number[data-answer-target] { outline:2px solid var(--reader-mark-ink); outline-offset:2px; }
+
+.preparation-preview { height:100%; overflow:auto; }
+.preparation-original { max-width:780px; margin-inline:auto; padding:0 var(--reader-gap-lg) var(--reader-gap-lg); overflow-wrap:anywhere; }

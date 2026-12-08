@@ -31,7 +31,7 @@ export function sourceStatus(source: LibrarySource, preparation?: ReadingPrepara
   const operation: SourceOperation | undefined = source.parseStatus !== "ready" ? { kind: "parseFailed", label: "解析失败", tone: "danger" }
     : preparation?.status === "running" && !preparation.selected_ready
       ? { kind: "preparing", label: "准备中", tone: "accent", detail: `${preparation.completed}/${preparation.total} 段` }
-    : preparationFailed(preparation) && !preparation?.selected_ready && !hidden ? { kind: "prepFailed", label: "准备失败", tone: "warning" }
+    : preparationFailed(preparation) && !preparation?.selected_ready && !hidden ? { kind: "prepFailed", label: "原文可读 · 精读待准备", tone: "warning" }
     : undefined;
   return { phase, ...phases[phase], progress: { completed, total }, operation };
 }
