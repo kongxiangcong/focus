@@ -35,6 +35,14 @@ class InterruptedCommit(BaseException):
 
 
 class TranslationCommitTests(unittest.TestCase):
+    def test_historical_quality_findings_remain_readable(self):
+        from core.reading_diagnostics import preparation_diagnostics
+        run = {'check': {'issues': {'a': ['漏译了结论']},
+                         'source_issues': {'b': '原文存在 OCR 错误'}}}
+        findings = preparation_diagnostics(run)
+        self.assertEqual([(f['severity'], f['message'], f['source_lines']) for f in findings],
+                         [('blocking', '漏译了结论', None), ('source_issues', '原文存在 OCR 错误', None)])
+
     def test_resume_completes_writes_at_each_interruption_without_another_candidate(self):
         for boundary in ('intent', 'document'):
             with self.subTest(boundary=boundary):

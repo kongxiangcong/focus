@@ -1,3 +1,5 @@
+import type { ChunkExplanationEvent, ChunkExplanationRecord, ChunkExplanationStart, RequestChunkExplanationInput } from "./chunk-explanation";
+export * from "./chunk-explanation";
 import type { ReadingDocument, ReadingOpening, ReadingViewBookmark, ValidatedAnswerEvidence } from "./source-document";
 export * from "./source-document";
 export type ReaderStatus = "empty" | "reading" | "completed";
@@ -30,9 +32,8 @@ export interface GlossaryTerm {
 }
 
 export interface ReaderChunk {
-  answerRevision?: string;
-  visual?: unknown;
-  visualEvidence?: Readonly<Record<string, { line: number; quote: string }>>;
+  contentRevision?: string;
+  explanation?: ChunkExplanationRecord | null;
   bundleVersion?: string;
   sourceId: string;
   planId: string;
@@ -626,7 +627,8 @@ export interface ReaderHost {
   dismissPreparation?(sourceId: string, attempt: string): Promise<ReaderHostResult<ReadingWindow>>;
   resumePreparation?(sourceId: string, requestId: string): Promise<ReaderHostResult<ReadingWindow>>;
   cancelPreparation?(sourceId: string): Promise<ReaderHostResult<ReadingWindow>>;
-  requestChunkVisual?(sourceId: string, input: { planId: string; chunkId: string; readingVersion: number; answerRevision: string }): Promise<void>;
+  requestChunkExplanation?(sourceId: string, input: RequestChunkExplanationInput): Promise<ReaderHostResult<ChunkExplanationStart>>;
+  cancelChunkExplanation?(sourceId: string, taskId: string): Promise<void>;
   acknowledgeVisual?(input: VisualDisplayReport): Promise<ReaderHostResult<ReadingWindow>>;
   selectDiscussionSource?(sourceId: string, discussionId?: string, selection?: WorkbenchSourceSelection): Promise<ReaderHostResult<ReadingWindow>>;
   changeSourceNote?(sourceId: string, noteId: string, operation: "edit" | "delete" | "undo",
@@ -642,7 +644,7 @@ export interface ReaderHost {
   selectBackend?(backend: string, sessionId: string): Promise<ReaderHostResult<ReadingWindow>>;
   newSession?(sessionId: string): Promise<ReaderHostResult<ReadingWindow>>;
   resumeReading?(sessionId: string): Promise<ReaderHostResult<ReadingWindow>>;
-  subscribe?(listener: (result: ReaderHostResult<ReadingWindow>) => void): () => void;
+  subscribe?(listener: (result: ReaderHostResult<ReadingWindow>) => void, onChunkExplanation?: (event: ChunkExplanationEvent) => void): () => void;
   stop?(): Promise<ReaderHostResult<ReadingWindow>>;
   approve?(input: ReaderApprovalResponse): Promise<ReaderHostResult<ReadingWindow>>;
   upload?(file: File): Promise<ReaderHostResult<ReaderAttachment>>;
@@ -761,3 +763,4 @@ export interface BackendSetupResult {
   backends?: BackendConfigurationState["backends"];
   backendErrors?: BackendConfigurationState["backendErrors"];
 }
+export { validExplanationBlock } from "./explanation-validation";

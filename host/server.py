@@ -37,12 +37,12 @@ class Handler(BaseHTTPRequestHandler):
         # Do not log query strings, user content, paths or credentials.
         pass
 
-    def _send(self, status, value, *, content_type='application/json; charset=utf-8', headers=None):
+    def _send(self, status, value, *, content_type='application/json; charset=utf-8', headers=None, cache_control='no-store'):
         data = json.dumps(value, ensure_ascii=False).encode() if content_type.startswith('application/json') else value
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Cache-Control', cache_control)
         self.send_header('X-Content-Type-Options', 'nosniff')
         if self.close_connection:
             self.send_header('Connection', 'close')
@@ -117,7 +117,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not target.is_relative_to(root.resolve()) or not target.is_file():
                     self._send(404, b'Build the UI with pnpm reader:build, then open /.', content_type='text/plain')
                     return
+                # Vite fingerprints emitted assets; entry HTML and workspace data stay fresh.
+                fingerprinted = re.fullmatch(r'assets/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|ttf)', relative)
                 self._send(200, target.read_bytes(), content_type=mimetypes.guess_type(target)[0] or 'application/octet-stream',
+                           cache_control='private, max-age=31536000, immutable' if fingerprinted else 'no-store',
                            headers={'Content-Security-Policy': "default-src 'self'; " +
                                     ("script-src 'self' 'wasm-unsafe-eval'; " if target.name.startswith('pdf.worker.') else "") +
                                     "img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"})
@@ -232,6 +235,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
             generation = -1
+            explanation_seq = int(self.headers.get('Last-Event-ID', 0) or 0)
             page_generation = -1
             while not service.shutting_down:
                 # Coalesce absolute replacements to at most one frame per 16 ms.
@@ -243,10 +247,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                     break
                 with service.condition:
-                    if generation == service.generation:
+                    if generation == service.generation and explanation_seq == service.explanation_seq:
                         service.condition.wait(timeout=10)
                     if service.shutting_down:
                         break
+                    events = [e for e in service.explanation_events if e['seq'] > explanation_seq]
+                    explanation_seq = service.explanation_seq
                     heartbeat = generation == service.generation
                     update = None if heartbeat else service.text_event(page_generation, generation)
                 # Projection and JSON encoding must not own the session lock.
@@ -267,8 +273,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(b'event: workspace-changed\ndata: {}\n\n')
                     self.wfile.flush()
                     break
+                for event in events:
+                    self.wfile.write((f"id: {event['seq']}\nevent: chunk-explanation\ndata: "
+                                      + json.dumps(event, ensure_ascii=False) + '\n\n').encode())
                 self.wfile.write(frame)
                 self.wfile.flush()
+                if not heartbeat and update is None and not value['ok']:
+                    break
             return
         if method == 'GET' and path.startswith('/reader/assets/'):
             source, relative = unquote(path[len('/reader/assets/'):]).split('/', 1)
@@ -454,7 +465,7 @@ class Handler(BaseHTTPRequestHandler):
             elif method == 'GET' and len(parts) == 2 and parts[1] in ('original', 'content'):
                 params = parse_qs(urlsplit(self.path).query)
                 target = service.core.source_resource(source_id, parts[1], bundle_version=params.get('bundle', [None])[0])
-                content_type = 'text/markdown; charset=utf-8' if parts[1] == 'content' else mimetypes.guess_type(target)[0] or 'application/octet-stream'
+                content_type = 'text/markdown; charset=utf-8' if parts[1] == 'content' or target.suffix.lower() == '.md' else mimetypes.guess_type(target)[0] or 'application/octet-stream'
                 headers = {'Content-Disposition': ('inline; filename="' + target.name.replace('"', '') + '"')}
                 if parts[1] == 'original' and target.suffix.lower() == '.html':
                     # Preserve original bytes without granting saved pages Host privileges.
@@ -466,8 +477,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, data, content_type=content_type,
                            headers=headers)
                 return
-            elif method == 'POST' and len(parts) == 2 and parts[1] == 'chunk-visual':
-                result = service.request_chunk_visual(source_id, self._body())
+            elif method == 'POST' and parts[1:] == ['chunk-explanation']:
+                result = service.request_chunk_explanation(source_id, self._body())
+            elif method == 'POST' and parts[1:] == ['chunk-explanation', 'cancel']:
+                result = service.cancel_chunk_explanation(source_id, self._body().get('taskId'))
             elif method == 'POST' and len(parts) == 2 and parts[1] == 'visual-displayed':
                 result = service.acknowledge_visual(source_id, self._body())
             elif method == 'POST' and len(parts) == 2 and parts[1] == 'discuss':

@@ -1,8 +1,11 @@
 ---
-status: accepted
+status: superseded
+superseded_by: docs/adr/0035-close-reading-completion-and-reset.md
 ---
 
 # Bind Inbox confirmation to the available processing scope
+
+> 注：本决定中“阶段 1 仅入库 / 完整版为解析后生成博客”的分阶段确认范围已被现行统一阅读准备流程（上传即启动完整阅读准备，见 [ADR 0035](0035-close-reading-completion-and-reset.md) 与 [设计文档 04 §1](../design/20261122-refactor/04-conversation-reading-bilingual-view.md#1-上传翻译与重新阅读)）取代。
 
 The v0.2 Inbox stores a selected file without authorizing external processing. Explicit confirmation identifies the services, purpose and scope: the complete product covers parsing followed by blog generation in one confirmation, while stage 1 authorizes ingestion only. Bundle publication completes ingestion independently of blog success. Questions, intensive reading and Continue Reading remain separately triggered.
 

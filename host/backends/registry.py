@@ -84,11 +84,6 @@ class HarnessSpec:
                    install_hint, login_hint, acp, runtime_path_version, (path.parent / fallback).resolve() if fallback else None)
 
 
-def _codex_bundled():
-    from codex_cli_bin import bundled_codex_path
-    return bundled_codex_path()
-
-
 def _driver(driver):
     if driver == 'codex-app-server':
         from .codex import CodexBackend
@@ -140,13 +135,6 @@ class HarnessRegistry:
         if command.is_absolute() or '/' in spec.command[0] or '\\' in spec.command[0]:
             path = spec.directory / command
             return str(path.absolute()) if _executable(path) else None
-        # Maintain the bundled Codex selected by FOCUS before the manifest migration.
-        if spec.driver == 'codex-app-server' and spec.command[0] == 'codex':
-            try:
-                if _executable(Path(path := _codex_bundled())):
-                    return str(Path(path).resolve())
-            except (ImportError, OSError):
-                pass
         discovered = shutil.which(spec.command[0])
         if discovered:
             return str(Path(discovered).absolute())

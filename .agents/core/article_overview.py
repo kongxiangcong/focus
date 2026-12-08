@@ -39,9 +39,8 @@ class ArticleOverview:
         state = _read_document(self.core.workspace / 'state.json')
         reading_version = selected_version(state, source_id) if reading_version is None else reading_version
         selected = version_cursor(state, source_id, reading_version).get('current_plan_id')
-        run = self.core.status(source_id, reading_version=reading_version)
         # A selected plan always wins over an unactivated replacement candidate.
-        plan = selected or (run or {}).get('plan_id')
+        plan = selected or (self.core.status(source_id, reading_version=reading_version) or {}).get('plan_id')
         if not plan:
             return None
         root = self.core._root(source_id) / 'reading' / 'plans' / plan

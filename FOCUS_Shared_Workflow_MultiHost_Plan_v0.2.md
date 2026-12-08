@@ -1,6 +1,8 @@
 # FOCUS 统一工作流、多宿主架构与开发计划
 
-版本：0.2（架构决策修订，待实施）
+> **状态：历史阶段路线文档（v0.2 计划，已由后续 ADR 与现行设计文档演进取代）。** 现行架构导航、领域术语与设计权威请分别查阅 [docs/project-structure.md](docs/project-structure.md)、[CONTEXT.md](CONTEXT.md)、[docs/adr/](docs/adr/) 与 [docs/design/README.md](docs/design/README.md)。
+
+版本：0.2（历史架构决策计划）
 日期：2026-09-21
 适用产品：FOCUS 独立网页版与 FOCUS for DSH 原生插件
 性质：独立的 v0.2 需求与架构计划；不是已完成实现、兼容性或端到端验证声明。

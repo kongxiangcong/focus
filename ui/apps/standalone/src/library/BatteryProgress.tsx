@@ -10,9 +10,11 @@ export function BatteryProgress({ label, progress }: { label: string; progress: 
     role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={total || 100}
     aria-valuenow={completed} aria-valuetext={text ?? "尚无精读计划"}
     title={text ? `精读进度：${text}` : "尚无精读计划"}>
-    <span className="library-battery__outline" aria-hidden="true">
+    {/* No plan yet: the status label already says 未开始, so an empty battery
+        outline would read as a broken widget rather than as zero progress. */}
+    {total > 0 && <span className="library-battery__outline" aria-hidden="true">
       {completed > 0 && <span className="library-battery__fill" style={{ transform: `scaleX(${ratio})` }} />}
-    </span>
+    </span>}
     {text && <small aria-hidden="true">{text}</small>}
   </div>;
 }

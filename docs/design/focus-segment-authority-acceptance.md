@@ -10,5 +10,5 @@
 ## 恢复与兼容
 
 - `test_translation_recovery` 在写入 Segment 提交意图及原子替换 Segment 资产后中断，通过现有恢复入口继续，无须再次派发已接受的候选。独立 Segment 修订使迟到候选失效，分离的小段缓存及笔记不会覆盖 Segment 资产。原有预算限制仍按每问题三次和每小段六次执行。
-- 历史双写记录与 `document_repairs` 仍可恢复。九条历史队列样本中六条通过复核，三条隔离，Parser Bundle 和已发布博客保持原样。新的 Segment 修订不向该队列写入。
+- 历史双写记录与 `document_repairs` 仍可恢复。离线重放九条历史队列样本中六条通过复核，三条隔离，Parser Bundle 和已发布博客保持原样（样本来源与原现场验收缺口见 [.scratch/focus-translation-recovery-and-methods-refactor/acceptance.md](../../.scratch/focus-translation-recovery-and-methods-refactor/acceptance.md#L19) 与第 02 票 [02-recovery-diagnostics.md](../../.scratch/focus-translation-recovery-and-methods-refactor/issues/02-recovery-diagnostics.md)：其中论文原件经过核对，历史坏稿、Bundle 文本与运行记录由测试构造，原现场一致性副本验证尚未关闭）。新的 Segment 修订不向该队列写入。
 - 旧适配器通过质检的译文按原小段导入粗粒度 Segment，保留其已知原文范围。早期已保存的译文选文缺少可靠引文时，保留关联笔记，避免在变更的译文上标出不确定文字。

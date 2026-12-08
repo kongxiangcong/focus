@@ -1,3 +1,4 @@
+import { useChunkExplanations } from "./use-chunk-explanations";
 import { useEvidenceNavigation, type EvidenceNavigation } from "./evidence-navigation";
 import type { ReadingSession } from "./reading-session";
 import { preparationFailed, preparationResumable, preparationText } from "./reading-preparation";
@@ -117,6 +118,13 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
   const [structureOpen, setStructureOpen] = useState(false);
   const [viewportChunk, setViewportChunk] = useState<ReaderChunk | null>(null);
   const [view, setView] = useState<ReadingWindow | null>(null);
+  const explanations = useChunkExplanations(host, view?.source.sourceId ?? "", view?.readingVersion);
+  const listener = readingSession?.explanationListener;
+  useLayoutEffect(() => {
+    if (!listener) return;
+    listener.current = explanations.receive;
+    return () => { listener.current = null; };
+  }, [listener, explanations.receive]);
   const paintedTimingRuns = useRef(new Set<string>());
   const [draft, setDraft] = useState("");
   const [uploads, setUploads] = useState<Upload[]>([]);
@@ -251,7 +259,7 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
     });
     const unsubscribe = host.subscribe?.(result => {
       if (result.ok) accept(result.value); else setConnection(result.error.message);
-    });
+    }, explanations.receive);
     return () => { alive.current = false; epoch.current += 1; controller.abort(); unsubscribe?.(); };
   }, [host, managed]);
 
@@ -393,19 +401,7 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
   const lensReview = !!(lensChunk && frontier && lensChunk.planId === frontier.planId && lensChunk.index < frontier.index);
   const latestReading = [...(view?.timeline ?? [])].reverse().find(e => e.kind === "reading");
   const locatedChunk = (mist ? lensChunk : null) ?? viewportChunk ?? reviewChunk ?? (latestReading?.kind === "reading" ? latestReading.chunk : displayed ?? frontier);
-  const visualVersion = visible && view?.answerVisualsEnabled && !showStructure ? view.readingVersion ?? undefined : undefined;
-  const visualChunk = visualVersion && locatedChunk ? readingGroups.find(g => g.chunk && chunkKey(g.chunk) === chunkKey(locatedChunk))?.chunk : null;
-  const visualRevision = visualChunk?.answerRevision;
-  const visualPlan = visualChunk?.planId;
-  const visualChunkId = visualChunk?.chunkId;
-  useEffect(() => {
-    if (!visualVersion || !visualPlan || !visualChunkId || !visualRevision) return;
-    const timer = setTimeout(() => {
-      void host.requestChunkVisual?.(sourceId, { planId: visualPlan, chunkId: visualChunkId, readingVersion: visualVersion,
-        answerRevision: visualRevision }).catch(() => {});
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [host, sourceId, visualVersion, visualPlan, visualChunkId, visualRevision]);
+
   const structurePlanId = frontier?.planId ?? view?.history.at(-1)?.planId;
   const structureChunkId = locatedChunk?.planId === structurePlanId ? locatedChunk?.chunkId : undefined;
   const structureNode = view?.structure?.find(n => n.id === view.outline?.find(c => c.chunkId === structureChunkId)?.nodeId);
@@ -698,7 +694,11 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
   const outline = view?.outline ?? Array.from({ length: current?.total ?? chunks.at(-1)?.total ?? 0 },
     (_, i) => ({ chunkId: `chunk-${String(i + 1).padStart(3, "0")}`, index: i + 1, sectionPath: [] as string[] }));
   const progressEntries = view?.readingProgress ?? [];
-  const locationProgress = <small>{view?.structureIntro ? 0 : locatedChunk?.index ?? frontier?.index ?? current?.index ?? 0} / {view?.outline?.length ?? frontier?.total ?? current?.total ?? 0}</small>;
+  /* Numbering must agree with the 继续 · 第 n 段 button: outline entries carry the
+     display index, while raw chunk ids may arrive zero-based from a bundle. */
+  const locatedIndex = (locatedChunk && outline.find(item => item.chunkId === locatedChunk.chunkId)?.index)
+    ?? locatedChunk?.index ?? frontier?.index ?? current?.index ?? 0;
+  const locationProgress = view?.structureIntro ? null : <small>{locatedIndex} / {view?.outline?.length ?? frontier?.total ?? current?.total ?? 0}</small>;
   const locationPath = <span>{showStructure ? "文章结构" : structureTitle || (view?.status === "completed" ? "已完成本篇" : "准备阅读")}</span>;
   const readingLocation = !!(view?.structure?.length || view?.outline?.length || frontier || current) && (mist
     ? <button type="button" className="reader-location-badge" aria-label="当前阅读位置" aria-haspopup="dialog" title={structureTitle} onClick={() => setPanel("contents")}>{locationProgress}{locationPath}</button>
@@ -917,7 +917,11 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
           {group.indexes.filter(index => (entries[index].kind === "message") === discussion).map(index => {
           const e = entries[index];
           const message = e.kind === "message" ? view?.conversation.find(m => m.messageId === e.messageId) : null;
-          const content = e.kind === "reading" ? <ReadingChunk chunk={e.chunk} visualVersion={visualVersion} evidence={chunkEvidence(e.chunk)} onEvidence={openEvidenceAnswer} located={annotations.located.get(group.id)}
+          const content = e.kind === "reading" ? <ReadingChunk chunk={e.chunk}
+            explanationState={explanations.get(e.chunk)}
+            onExplain={view?.answerVisualsEnabled && host.requestChunkExplanation && e.chunk.contentRevision
+              ? force => void explanations.start(e.chunk, force) : undefined}
+            onStopExplanation={() => explanations.stop(e.chunk)} evidence={chunkEvidence(e.chunk)} onEvidence={openEvidenceAnswer} located={annotations.located.get(group.id)}
             sharedNotes={projectedNotes.get(group.id)}
             bodyRef={finishGroup?.id === group.id ? completion.body : undefined}
             afterBody={finishGroup?.id === group.id && completion.inline &&

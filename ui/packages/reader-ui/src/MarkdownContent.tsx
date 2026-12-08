@@ -1,6 +1,7 @@
 import { rehypeSourceEvidence } from "./source-evidence";
 import { SourceEvidenceMarkers } from "./SourceEvidenceMarkers";
 import { ChunkNoteLinks } from "./ChunkNoteLinks";
+import { MermaidDiagram } from "./MermaidDiagram";
 import { useCallback, memo, useContext, useLayoutEffect, useMemo, useRef, type Ref } from "react";
 import Markdown, { type Components, defaultUrlTransform } from "react-markdown";
 import "katex/dist/katex.min.css";
@@ -20,6 +21,17 @@ export interface MarkdownAnnotationInput {
 }
 
 const components: Components = {
+  pre: ({ node, children, ref, ...props }) => {
+    const code = node?.children[0];
+    const classes = code?.type === "element" && code.tagName === "code" && code.properties.className;
+    if (code?.type === "element" && Array.isArray(classes) && classes.includes("language-mermaid")) {
+      const anchors = Object.fromEntries(Object.entries(props).filter(([key]) => key.startsWith("data-")));
+      return <div {...anchors}><MermaidDiagram source={hastAnnotatableText(code)}>
+        <pre ref={ref}>{children}</pre>
+      </MermaidDiagram></div>;
+    }
+    return <pre ref={ref} {...props}>{children}</pre>;
+  },
   table: ({ node, children }) => <div className="focus-table" tabIndex={0}
     data-source-line={node?.properties.dataSourceLine} data-source-end={node?.properties.dataSourceEnd}
     data-source-offset-start={node?.properties.dataSourceOffsetStart} data-source-offset-end={node?.properties.dataSourceOffsetEnd}

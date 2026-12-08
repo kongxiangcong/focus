@@ -14,6 +14,7 @@
     "@focus/answer-visual": "workspace:*",
     "@focus/reader-contracts": "workspace:*",
     "katex": "0.16.47",
+    "mermaid": "^11.17.2",
     "react": "^19.2.4",
     "react-markdown": "^10.1.0",
     "rehype-katex": "^7.0.1",

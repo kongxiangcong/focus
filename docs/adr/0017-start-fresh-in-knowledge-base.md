@@ -1,8 +1,11 @@
 ---
-status: accepted
+status: superseded
+superseded_by: docs/adr/0020-portable-workspaces-with-first-run-selection.md
 ---
 
 # Start fresh in knowledge-base instead of migrating old data
+
+> 注：本决定中“固定使用仓库内 `knowledge-base/` 作为默认路径”的条款已被 [ADR 0020](0020-portable-workspaces-with-first-run-selection.md) 取代（改为首次启动由用户自选工作区目录，默认建议目录名仍为 `knowledge-base`）。“不迁移旧 `workspace/` 格式数据”的结论继续有效。
 
 2026-09-26 阶段 5 grill Q17、Q19 确认 FOCUS 从空知识库重新开始，新的数据根目录命名为 `knowledge-base/`，不再使用 `workspace/`。旧 Source、Topic、Bundle、Blog、Notes、Plan、译文和阅读进度全部不迁移；需要的文章由用户重新上传，以取消旧布局映射和未知备注意图处理的复杂度。
 

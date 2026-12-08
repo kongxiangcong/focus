@@ -1,4 +1,5 @@
-import { AnswerVisual } from "@focus/answer-visual";
+import { ChunkExplanation } from "@focus/answer-visual";
+import type { ExplanationView } from "./use-chunk-explanations";
 import { AssetInstanceContext } from "./asset-context";
 import { withAssetInstance } from "./figures";
 import type { AnnotationLayer, ReaderChunk, ReaderImage, ReaderMessage, SourceNote, ValidatedAnswerEvidence } from "@focus/reader-contracts";
@@ -11,25 +12,15 @@ import { chunkNoteMarks } from "./selected-source-note";
 
 export const chunkKey = (c: { sourceId: string; planId: string; chunkId: string }) => `${c.sourceId}/${c.planId}/${c.chunkId}`;
 
-function ChunkVisual({ chunk, version, language }: { chunk: ReaderChunk; version: number; language: string }) {
-  const [selected, setSelected] = useState<string>();
-  const scope = { sourceId: chunk.sourceId, bundleVersion: chunk.bundleVersion!, discussionId: `reading:${version}:${chunk.planId}`,
-    messageId: chunk.chunkId, answerRevision: chunk.answerRevision! };
-  const evidence = chunk.visualEvidence ?? {};
-  const numbers = Object.fromEntries(Object.keys(evidence).map((id, i) => [id, i + 1]));
-  const quote = selected && evidence[selected];
-  return <>
-    <AnswerVisual visual={chunk.visual} scope={scope} language={language} evidenceNumbers={numbers} onEvidence={setSelected} />
-    {quote && <blockquote aria-live="polite"><cite>原文 · L{quote.line}</cite><p>{quote.quote}</p></blockquote>}
-  </>;
-}
-
-export function ReadingChunk({ chunk, visualVersion, onReference, onFigure, onZoom, onLanguage, located, pending, fresh, onLayerChange, onMarks, sharedNotes, evidence = [], onEvidence, bodyRef, afterBody }: { chunk: ReaderChunk; visualVersion?: number; onReference: (chunk: ReaderChunk) => void;
+export function ReadingChunk({ chunk, explanationState, onExplain, onStopExplanation, onReference, onFigure, onZoom, onLanguage, located, pending, fresh, onLayerChange, onMarks, sharedNotes, evidence = [], onEvidence, bodyRef, afterBody }: { chunk: ReaderChunk; onReference: (chunk: ReaderChunk) => void;
   onZoom?: (figure: Figure, origin: HTMLElement) => void; onFigure?: (figure: Figure) => void; onLanguage?: (chunk: ReaderChunk, original: boolean) => void;
   located?: readonly Located[]; pending?: PendingAnnotation | null; fresh?: Record<string, ("hl" | "note")[]>;
   sharedNotes?: readonly SourceNote[];
   evidence?: readonly ValidatedAnswerEvidence[];
   onEvidence?: (item: ValidatedAnswerEvidence) => void;
+  explanationState?: ExplanationView;
+  onExplain?: (force?: boolean) => void;
+  onStopExplanation?: () => void;
   bodyRef?: Ref<HTMLDivElement>;
   afterBody?: ReactNode;
   onLayerChange?: (chunk: ReaderChunk, layer: AnnotationLayer) => void;
@@ -38,6 +29,9 @@ export function ReadingChunk({ chunk, visualVersion, onReference, onFigure, onZo
   const instanceId = useContext(AssetInstanceContext);
   const [original, setOriginal] = useState(false);
   const [showEvidence, setShowEvidence] = useState(false);
+  const [explanationOpen, setExplanationOpen] = useState(false);
+  const explanation = explanationState ?? chunk.explanation;
+  const streaming = explanationState?.status === "streaming";
   const evidenceListId = useId();
   const translated = chunk.translation !== null && !original;
   const preparing = !original && chunk.presentationStatus === "translation-required" && chunk.translation === null;
@@ -57,9 +51,14 @@ export function ReadingChunk({ chunk, visualVersion, onReference, onFigure, onZo
     {preparing ? <p role="status">译文尚未准备完成，请打开材料继续准备。</p> : <>
       <MarkdownContent text={text} sourceId={chunk.sourceId} bundleVersion={chunk.bundleVersion} figures={figures} onFigure={onFigure} marks={marks} annotation={annotation} onAnnotations={reportMarks} bodyRef={bodyRef} />
       {afterBody}
-      {visualVersion != null && chunk.visual != null && chunk.answerRevision && chunk.bundleVersion &&
-        <ChunkVisual key={JSON.stringify([key, chunk.answerRevision, visualVersion])} chunk={chunk} version={visualVersion}
-          language={/[\u3400-\u9fff]/.test(text) ? "zh" : "en"} />}
+      {onExplain && (explanationOpen || explanation) && <details className="ce-drawer" data-anno-ui="" open={explanationOpen}
+        onToggle={event => setExplanationOpen(event.currentTarget.open)}>
+        <summary>段落讲解</summary>
+        {streaming && <span role="status">正在梳理…</span>}
+        {explanation && <ChunkExplanation blocks={explanation.blocks} evidenceIndex={explanation.evidenceIndex}
+          renderMarkdown={markdown => <MarkdownContent text={markdown} />} />}
+        {explanationState?.message && <p role="status">{explanationState.message} <button onClick={() => onExplain(true)}>重试</button></p>}
+      </details>}
     </>}
     {!preparing && onFigure && <div className="reader-thumbnail-strip">{figures.map(f => <div className="reader-thumbnail" key={f.id}>
       <button aria-label={`放大${f.label}`} onClick={e => onZoom?.(f, e.currentTarget)}><img src={withAssetInstance(f.src, instanceId)} alt={f.caption || f.label} width={92} height={58} loading="lazy" /></button>
@@ -68,6 +67,11 @@ export function ReadingChunk({ chunk, visualVersion, onReference, onFigure, onZo
     {!preparing && !onFigure && chunk.images.filter(i => !text.includes(i.src) && !text.includes(decodeURIComponent(i.src.split('/').at(-1)!))).map(i =>
       <figure key={i.src}><img src={withAssetInstance(i.src, instanceId)} alt={i.caption} loading="lazy" /><figcaption>{i.caption}</figcaption></figure>)}
     <footer><button onClick={() => onReference(chunk)}>引用提问</button>
+      {!preparing && onExplain && <button type="button" data-anno-ui="" aria-expanded={explanationOpen} onClick={() => {
+        if (streaming) { onStopExplanation?.(); return; }
+        setExplanationOpen(!explanationOpen);
+        if (!explanationOpen && !explanation) onExplain();
+      }}>{streaming ? "停止" : explanationOpen ? "收起讲解" : "梳理这段"}</button>}
       {!!evidence.length && onEvidence && <div className="reading-chunk-evidence">
         <button type="button" aria-expanded={showEvidence} aria-controls={evidenceListId} onClick={() => setShowEvidence(open => !open)}>
           对话证据 · {evidence.length} 条

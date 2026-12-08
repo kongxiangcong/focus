@@ -1,5 +1,5 @@
 import { ArticleOverviewPanel } from "@focus/reader-ui";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { BlogArtifactName, BlogArtifactStatus, BlogRegenerationTarget, BlogStatus, LibrarySource, LibraryTopic, ProcessingBatch, ReaderHost, ReadingWindow } from "@focus/reader-contracts";
 import { matchesStatus, primaryAction, statusFilters, type SourceStatus, type StatusFilter } from "./source-status";
@@ -27,10 +27,12 @@ export type LibraryPageProps = Pick<IngestionRowsProps, "taskInbox" | "taskBatch
   busy: string; active: boolean; enterReading: (id: string) => Promise<void>; preparationFailed: (id: string) => boolean; retryPreparation: (id: string) => Promise<void>;
   refreshBlog: (id: string) => Promise<void>; moreSource: string | null; setMoreSource: (id: string | null) => void;
   moveSource: (id: string, offset: number) => void; requestReadingReset: (id: string, opener: HTMLElement) => void;
-  confirmDelete: (source: LibrarySource) => Promise<void>; preparationNotice: (id: string) => ReactNode; activateCandidate: (id: string) => Promise<void>;
+  confirmDelete: (source: LibrarySource) => Promise<void>; preparationNotice: (id: string, showFindings?: boolean) => ReactNode; activateCandidate: (id: string) => Promise<void>;
   blogArtifacts: readonly [BlogArtifactName, string][]; blogStatusText: Record<BlogArtifactStatus, string>; blogRetryLabel: Record<BlogArtifactName, string>;
   generateBlog: (id: string) => Promise<void>; cancelBlog: (id: string) => Promise<void>; regenerateBlog: (id: string, target: BlogRegenerationTarget) => Promise<void>;
 };
+
+const batchSize = 32;
 
 export function LibraryPage(page: LibraryPageProps) {
   const { sources, statusFor, unfiledCount, sortingReason, reorderTopic, dragging, setDragging, uploadDisabled, chooseUpload, selectedTopic, managementBusy, host, openManagement, topics, topic, filtered, libraryView, setLibraryView, query, setQuery, setTopic, loading, busy, active, view, preparationHidden, blogs, enterReading, refreshBlog, setMoreSource } = page;
@@ -54,6 +56,22 @@ export function LibraryPage(page: LibraryPageProps) {
   const previewTopic = useRef<string | null>(null);
   const rows = preview && selectedTopic?.topicId === previewTopic.current ? [...filtered].sort((a, b) => preview.indexOf(a.sourceId) - preview.indexOf(b.sourceId)) : filtered;
   useEffect(() => { if (!submitting.current) { drag.current = null; setPreview(null); } }, [topic, query, libraryView, sortingReason, selectedTopic]);
+  const context = JSON.stringify([topic, query, page.statusFilter, libraryView]);
+  const [batch, setBatch] = useState({ context, limit: batchSize });
+  if (batch.context !== context) setBatch({ context, limit: batchSize });
+  const visibleRows = rows.slice(0, batch.limit);
+  function showMore() {
+    setBatch(current => ({ context, limit: current.limit + batchSize }));
+  }
+  function revealNextBatch() {
+    const firstNewRow = rows[visibleRows.length];
+    flushSync(showMore);
+    document.getElementById(`source-title-${firstNewRow.sourceId}`)?.focus();
+  }
+  function moveSource(id: string, offset: number) {
+    if (offset > 0 && id === visibleRows.at(-1)?.sourceId && rows.length > visibleRows.length) showMore();
+    page.moveSource(id, offset);
+  }
   function startDrag(event: DragEvent, id: string) {
     event.stopPropagation();
     if (!selectedTopic || sortingReason || submitting.current) { event.preventDefault(); return; }
@@ -82,7 +100,7 @@ export function LibraryPage(page: LibraryPageProps) {
     finally { submitting.current = false; setPreview(null); }
   }
   function endDrag() { drag.current = null; if (!submitting.current) setPreview(null); }
-  useLibraryMotion(root, rows, sources, loading, JSON.stringify([topic, query, page.statusFilter, libraryView]), !!selectedTopic && libraryView === "list");
+  useLibraryMotion(root, visibleRows, sources, loading, context, !!selectedTopic && libraryView === "list");
   const selected = filtered.find(source => source.sourceId === selectedId);
   useEffect(() => {
     if (!root.current || typeof ResizeObserver === "undefined") return;
@@ -110,7 +128,7 @@ export function LibraryPage(page: LibraryPageProps) {
     if (event.altKey && !event.ctrlKey && !event.metaKey && ["ArrowUp", "ArrowDown"].includes(event.key) && target.matches(".library-source-title")) {
       event.preventDefault();
       const id = target.closest<HTMLElement>("[data-source-id]")?.dataset.sourceId;
-      if (id && selectedTopic && !sortingReason) { page.moveSource(id, event.key === "ArrowUp" ? -1 : 1); target.focus(); }
+      if (id && selectedTopic && !sortingReason) { moveSource(id, event.key === "ArrowUp" ? -1 : 1); target.focus(); }
       return;
     }
     if (event.altKey || event.ctrlKey || event.metaKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
@@ -118,6 +136,7 @@ export function LibraryPage(page: LibraryPageProps) {
     if (!id) return;
     event.preventDefault();
     const index = rows.findIndex(source => source.sourceId === id), next = rows[Math.max(0, Math.min(rows.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)))];
+    if (next && index + 1 === visibleRows.length && event.key === "ArrowDown" && visibleRows.length < rows.length) flushSync(showMore);
     if (next) { select(next.sourceId, inspectorOpen); document.getElementById(`source-title-${next.sourceId}`)?.focus(); }
   }
   const uploadItems = new Map(page.batches.flatMap(batch => batch.items)
@@ -128,7 +147,7 @@ export function LibraryPage(page: LibraryPageProps) {
   }
   function presentation(source: LibrarySource): SourceViewProps {
     const preparation = view?.preparations?.[source.sourceId], action = primaryAction(source, preparation, preparationHidden(source.sourceId), { busy, active, canOpen: !!host.openSource, direct: !!host.getSourceDocument });
-    return { source, uploadItem: uploadItems.get(source.sourceId), unified: !!host.getSourceDocument, onOverview: host.getArticleOverview && !host.getSourceDocument ? () => setOverviewId(source.sourceId) : undefined, onBlog: () => { if (blogs[source.sourceId]?.artifacts.html.status === "completed") page.setBlogViewer(source.sourceId); else { select(source.sourceId); void refreshBlog(source.sourceId); } }, status: statusFor(source), action, blog: blogs[source.sourceId], topics, selected: selectedId === source.sourceId, expanded: inspectorOpen && selectedId === source.sourceId, candidate: !!(preparation?.candidate && preparation.ready), onSelect: () => select(source.sourceId), onTopic: setTopic, onPrimary: () => { if (!action.disabled) { if (action.kind === "inspect") select(source.sourceId); else void enterReading(source.sourceId); } }, menu: <SourceMenu source={source} page={page} /> };
+    return { source, uploadItem: uploadItems.get(source.sourceId), unified: !!host.getSourceDocument, onOverview: host.getArticleOverview && !host.getSourceDocument ? () => setOverviewId(source.sourceId) : undefined, onBlog: () => { if (blogs[source.sourceId]?.artifacts.html.status === "completed") page.setBlogViewer(source.sourceId); else { select(source.sourceId); void refreshBlog(source.sourceId); } }, status: statusFor(source), action, blog: blogs[source.sourceId], topics, selected: selectedId === source.sourceId, expanded: inspectorOpen && selectedId === source.sourceId, candidate: !!(preparation?.candidate && preparation.ready), onSelect: () => select(source.sourceId), onTopic: setTopic, onPrimary: () => { if (!action.disabled) { if (action.kind === "inspect") select(source.sourceId); else void enterReading(source.sourceId); } }, menu: <SourceMenu source={source} page={page} moveSource={moveSource} /> };
   }
   const current = !topic && !query && page.statusFilter === "all" ? sources.find(source => source.sourceId === view?.source.sourceId && statusFor(source).phase === "reading") : undefined;
   const cursor = view?.navigationCurrent ?? view?.current;
@@ -139,14 +158,17 @@ export function LibraryPage(page: LibraryPageProps) {
     onDragOver={event => { if (!event.dataTransfer.types?.includes("Files") && !event.dataTransfer.files?.length) return; event.preventDefault(); if (!uploadDisabled) setDragging(true); }}
     onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
     onDrop={event => { if (!event.dataTransfer.types?.includes("Files") && !event.dataTransfer.files?.length) return; event.preventDefault(); setDragging(false); if (!uploadDisabled) chooseUpload(Array.from(event.dataTransfer.files)); }}>
-    <div className="library-layout" data-inspector={!!selected && inspectorOpen}>
+    <div className="library-layout">
       <section className="library-sources" aria-label="材料列表">
 
-        {selectedTopic && <TopicHead topic={selectedTopic} sources={sources} statusFor={statusFor} disabled={managementBusy || !host.manageTopic} reason={sortingReason} onRename={() => openManagement("rename", selectedTopic.topicId, selectedTopic.title)} onDelete={() => openManagement("delete", selectedTopic.topicId, selectedTopic.title)} />}
-        {continuation && <section className="library-continue" aria-label="继续阅读"><button className="library-continue-text" aria-label={`查看 ${continuation.source.displayTitle || continuation.source.title} 详情`} onClick={() => select(continuation.source.sourceId)}><small>继续阅读</small><strong>{continuation.source.displayTitle || continuation.source.title}</strong><span>{continuation.cursor.sectionPath.at(-1)} · 第 {continuation.cursor.index} 段 / 共 {continuation.cursor.total} 段</span></button><button className="workspace-primary" disabled={continuation.action.disabled} title={continuation.action.title} onClick={() => void enterReading(continuation.source.sourceId)}>继续阅读</button></section>}
-        <div className="library-filters" role="group" aria-label="按状态筛选">{statusFilters.map(([filter, label]) => { const count = page.scoped.filter(source => matchesStatus(statusFor(source), filter, blogs[source.sourceId])).length; return <button key={filter} aria-pressed={page.statusFilter === filter} disabled={count === 0 && page.statusFilter !== filter} onClick={() => page.setStatusFilter(filter)}>{label}<span>{count}</span></button>; })}</div>
-        <IngestionRows {...page} canContinue={!!host.continueIngestion} canControl={!!host.controlBatch} />
-        {loading ? <p role="status" className="library-empty">读取中…</p> : emptyKind ? <LibraryEmpty kind={emptyKind} disabled={emptyKind === "library" && uploadDisabled} onAction={emptyAction} /> : <div className="library-source-list" data-view={libraryView} role="list" aria-label="来源">{rows.map(source => libraryView === "list" ? <SourceRow key={source.sourceId} {...presentation(source)} ordinal={selectedTopic ? selectedTopic.sourceIds.indexOf(source.sourceId) + 1 : undefined} sortingReason={sortingReason} onDragStart={event => startDrag(event, source.sourceId)} onDragOver={event => previewDrag(event, source.sourceId)} onDrop={event => void dropDrag(event)} onDragEnd={endDrag} /> : <SourceCard key={source.sourceId} {...presentation(source)} />)}</div>}
+        {loading ? <p role="status" className="library-empty">读取中…</p> : <>
+          {selectedTopic && <TopicHead topic={selectedTopic} sources={sources} statusFor={statusFor} disabled={managementBusy || !host.manageTopic} reason={sortingReason} onRename={() => openManagement("rename", selectedTopic.topicId, selectedTopic.title)} onDelete={() => openManagement("delete", selectedTopic.topicId, selectedTopic.title)} />}
+          {continuation && <section className="library-continue" aria-label="继续阅读"><button className="library-continue-text" aria-label={`查看 ${continuation.source.displayTitle || continuation.source.title} 详情`} onClick={() => select(continuation.source.sourceId)}><small>继续阅读</small><strong>{continuation.source.displayTitle || continuation.source.title}</strong><span>{continuation.cursor.sectionPath.at(-1)} · 第 {continuation.cursor.index} 段 / 共 {continuation.cursor.total} 段</span></button><button className="workspace-primary" disabled={continuation.action.disabled} title={continuation.action.title} onClick={() => void enterReading(continuation.source.sourceId)}>继续阅读</button></section>}
+          <div className="library-filters" role="group" aria-label="按状态筛选">{statusFilters.map(([filter, label]) => { const count = page.scoped.filter(source => matchesStatus(statusFor(source), filter, blogs[source.sourceId])).length; return <button key={filter} aria-pressed={page.statusFilter === filter} disabled={count === 0 && page.statusFilter !== filter} onClick={() => page.setStatusFilter(filter)}>{label}<span>{count}</span></button>; })}</div>
+          <IngestionRows {...page} canContinue={!!host.continueIngestion} canControl={!!host.controlBatch} />
+          {emptyKind ? <LibraryEmpty kind={emptyKind} disabled={emptyKind === "library" && uploadDisabled} onAction={emptyAction} /> : <div className="library-source-list" data-view={libraryView} role="list" aria-label="来源">{visibleRows.map(source => libraryView === "list" ? <SourceRow key={source.sourceId} {...presentation(source)} ordinal={selectedTopic ? selectedTopic.sourceIds.indexOf(source.sourceId) + 1 : undefined} sortingReason={sortingReason} onDragStart={event => startDrag(event, source.sourceId)} onDragOver={event => previewDrag(event, source.sourceId)} onDrop={event => void dropDrag(event)} onDragEnd={endDrag} /> : <SourceCard key={source.sourceId} {...presentation(source)} />)}</div>}
+          {visibleRows.length < rows.length && <button type="button" onClick={revealNextBatch}>显示更多材料（{visibleRows.length} / {rows.length}）</button>}
+        </>}
         {busy && <p role="status">{busy}中…</p>}
       </section>
       {selected && <SourceInspector source={selected} page={page} presentation={presentation(selected)} open={inspectorOpen} docked={docked} onClose={closeInspector} />}

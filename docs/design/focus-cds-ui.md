@@ -1,13 +1,10 @@
 # FOCUS CDS presentation
 
-> 当前适用范围与后续替代关系见[设计索引](README.md)。以下保留原始方案／实施记录及其当时状态。
-
+> 当前适用范围与后续替代关系见[设计索引](README.md)。以下保留 2026-10-18 原始方案／实施记录及其当时状态；其中 `density`（界面密度）与 `brightness`（亮度）已在后续迭代中退役，原始临时跟踪目录 `.scratch/focus-ui-refactor/` 已清理。
 
 Execution authority: 2026-10-18 user request; [ADR 0025](../adr/0025-cds-focus-presentation.md).
 Selected design: [FOCUS_UI_CDS2_DESIGN_SPEC.md](FOCUS_UI_CDS2_DESIGN_SPEC.md) §4–§12.
 Numbers: [focus-tokens.css](../../ui/packages/reader-ui/src/focus-tokens.css) — the only numeric authority.
-Tracker: [spec](../../.scratch/focus-ui-refactor/spec.md), [issues](../../.scratch/focus-ui-refactor/issues).
-Reference snapshot: [reference.json](../../.scratch/focus-ui-refactor/evidence/reference.json).
 
 Mode `Integrate`, `visual_policy: redesign`. The scope decision in the prompt replaces the
 Mist presentation; FOCUS data, ReaderHost, Cursor and recovery semantics are unchanged.

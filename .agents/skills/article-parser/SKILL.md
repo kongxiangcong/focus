@@ -9,7 +9,7 @@ This is the only public Parser skill. Use the repository Python environment, ins
 
 Resolve `scripts/article_parser.py` relative to this skill directory:
 
-```powershell
+```bash
 python -B -X utf8 scripts/article_parser.py parse-file <source.pdf-or-article.html> --workspace <workspace> [--title "<exact title>"] [--short-name "<stable work name>"] [--topic "<topic title>" --topic-id <topic-id>]
 ```
 
@@ -21,8 +21,8 @@ Choose a stable short name from the central subject, leaving the publisher's exa
 
 Remote PDF defaults remain MinerU `vlm`, language `en`, OCR disabled. Local requests use Standard tier with its own OCR mode and V1 contract. Retain the printed CLI task ID after timeout and resume without selecting another backend or resubmitting:
 
-```powershell
+```bash
 python -B -X utf8 scripts/article_parser.py resume <task-id> --workspace <workspace>
 ```
 
-Completion requires Core publication of `content.md`, exactly one original (`source.pdf` or `source.html`), referenced local images, `metadata.json`, and `validation.json` under `sources/<source-id>/parser-bundle/`. The public CLI uses Core Source Library registration; Inbox uses the same parser implementation through IngestionApplication and guarded IngestionCore publication. No Reading Plan, translation, blog or reading-position advance is created by parsing. Respect the active Workspace owner's serialization; do not publish concurrently with a running Host.
+Completion requires Core publication of `content.md`, exactly one original (`source.pdf` or `source.html`), referenced local images, `metadata.json`, `validation.json`, and (for PDFs) Source IR artifacts (`source_ir`) under `sources/<source-id>/parser-bundle/`. The public CLI uses Core Source Library registration; Inbox uses the same parser implementation through IngestionApplication and guarded IngestionCore publication. No Reading Plan, translation, blog or reading-position advance is created by parsing. Respect the active Workspace owner's serialization; do not publish concurrently with a running Host.

@@ -8,6 +8,8 @@ import time
 import uuid
 import tempfile
 import copy
+from collections import deque
+from datetime import datetime, timezone
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -17,6 +19,7 @@ from .backends.base import APPROVAL_TITLES, COMMAND_APPROVAL, FILE_APPROVAL, PER
 from .core_bridge import CoreBridge, WorkspaceError, SourceLibrary, DiscussionApplication
 from .store import Store
 from .status_notifications import StatusNotifications, fingerprint
+from . import chunk_explanation as explanation
 from . import discussions
 from .source_clear import SourceClear
 from .backend_setup import BackendSetup
@@ -34,16 +37,16 @@ from core.source_reading import SourceReading
 from .candidates import CandidateTurns
 from .answer_visual import displayed_summary, text_only, VisualRejected
 from .visual_tasks import VisualTasks
-from .chunk_visual import chunk_scope, chunk_inputs, visual_path, cached_visual
 from core.workspace_documents import write_document
 from .ingestion_inspector import IngestionInspector
 from .configuration import BackendBusyError, UserSettings
 from core.workspace_lifecycle import WorkspaceLease, create_workspace
 from core.source_management import SourceManagement
 from core.source_blocks import SourceBlocks
+from core.source_provenance import reuse_bundle_reads
 from core.source_notes import check_sentence
 from core.reading_versions import ReadingVersions, pending_reset, selected_version, version_metadata, version_reading_directory
-from core.reading_workspace import _read_document, _source_bundle_at_version
+from core.reading_workspace import _read_chunk_records, _read_document, _source_bundle_at_version
 
 #: The Workbench offers one retry entry per artifact, named by granularity.
 BLOG_ARTIFACT_LABELS = {'reading_blog': '重新生成带读博客', 'html': '重新生成 HTML'}
@@ -113,8 +116,10 @@ class HostService:
         self._active_invocation = None
         self.setup = BackendSetup(registry=self.registry, verification=verification)
         self.visual_tasks = VisualTasks(self.lock, self._build_backend)
-        self.chunk_visual_request = None
-        self.chunk_visual_retryable = False
+        self.explanation_turns = CandidateTurns(self._build_backend, guarded_factory=True)
+        self.explanation_tasks = {}
+        self.explanation_events = deque(maxlen=256)
+        self.explanation_seq = 0
         self.discussion_summaries = CandidateTurns(self._build_backend)
         self.ingestion_inspector = IngestionInspector(self._build_backend, admission=self._foreground_ai_operation,
                                                       guarded_factory=True)
@@ -273,6 +278,7 @@ class HostService:
         self._disk_memo[key] = (stamp, copy.deepcopy(value))
         return value
 
+    @reuse_bundle_reads()
     def _project_snapshot(self, *, status_notifications=None):
         window = self.core.window()
         discussion_source = self.state.get('discussionSourceId')
@@ -382,22 +388,10 @@ class HostService:
         version = window['readingVersion']
         if self.visual_tasks.enabled and note_source:
             plan = selected_state.get('sources', {}).get(note_source, {}).get('current_plan_id')
-            projected_visuals = {}
-            for chunk in [window['current'], window['navigationCurrent'], *window['history'],
-                          *(e['chunk'] for e in window['timeline'] if e['kind'] == 'reading')]:
-                if not chunk or chunk['planId'] != plan or chunk['sourceId'] != note_source:
-                    continue
-                scope = chunk_scope(chunk, version)
-                if scope:
-                    chunk['answerRevision'] = scope['answerRevision']
-                    key = (chunk['chunkId'], scope['answerRevision'])
-                    if key not in projected_visuals:
-                        path = visual_path(self.workspace, chunk, version)
-                        projected_visuals[key] = self._memo_disk(('reading_visual', str(path), key), self._path_stamp(path),
-                            lambda: cached_visual(path, scope))
-                    fields = projected_visuals[key]
-                    if fields and fields['visual'].get('blocks'):
-                        chunk.update(fields)
+            chunks = [window['current'], window['navigationCurrent'], *window['history'],
+                      *(e['chunk'] for e in window['timeline'] if e['kind'] == 'reading')]
+            self._project_explanations((c for c in chunks if c and c['sourceId'] == note_source and c['planId'] == plan),
+                                       version)
         window['sourceNotes'] = self.source_notes.list(note_source, include_deleted=True, reading_version=version) if note_source else []
         window['noteClearVersion'] = self.source_notes.generation(note_source) if note_source else 0
         window['sourceHighlights'] = self.source_highlights.list(note_source, include_deleted=True, reading_version=version) if note_source else []
@@ -825,9 +819,10 @@ class HostService:
             return {**overview, 'status': 'running'}
         if overview['status'] == 'running':
             return {**overview, 'status': 'interrupted', 'error': '准备已中断，请重试。'}
-        preparation = self.reading_app.status(source_id)
-        if overview['status'] == 'missing' and preparation and preparation['status'] in ('failed', 'cancelled', 'interrupted'):
-            return {**overview, 'status': preparation['status'], 'error': preparation.get('error')}
+        if overview['status'] == 'missing':
+            preparation = self.reading_app.status(source_id)
+            if preparation and preparation['status'] in ('failed', 'cancelled', 'interrupted'):
+                return {**overview, 'status': preparation['status'], 'error': preparation.get('error')}
         return overview
 
     def prepare_article_overview(self, source_id, *, request_id):
@@ -934,6 +929,7 @@ class HostService:
     def open_prepared_reading(self, source_id, *, request_id):
         with self.lock:
             operation = self.reading_app.core.open_ready(source_id, request_id=request_id)
+            self._cancel_explanations(lambda t: t['scope']['sourceId'] != source_id)
             self.visual_tasks.cancel_matching(lambda key: key[1] != source_id)
             self.state['discussionSourceId'] = None
             self.state['displayReading'] = True
@@ -945,6 +941,7 @@ class HostService:
             operation = self.reading_app.core.activate_candidate(source_id,
                 plan_id=payload.get('planId'), reading_revision=payload.get('readingRevision'),
                 request_id=payload.get('requestId'))
+            self._cancel_explanations(lambda t: t['scope']['sourceId'] != source_id)
             self.visual_tasks.cancel_matching(lambda key: key[1] != source_id)
             self.state['discussionSourceId'] = None
             self.state['displayReading'] = True
@@ -973,6 +970,7 @@ class HostService:
             if selection is not None and self.reading_app.status(source_id) is None:
                 self.prepare_reading(source_id, request_id=uuid.uuid4().hex)
             self._cancel_early_summary_locked()
+            self._cancel_explanations(lambda t: t['scope']['sourceId'] != source_id)
             self.visual_tasks.cancel_matching(lambda key: key[1] != source_id)
             discussions.select(self.state, source_id, discussion_id=discussion_id or round_discussion)
             self.state['discussionSourceId'] = source_id
@@ -1705,6 +1703,7 @@ class HostService:
             worker.start()
             return self.blog_status(source_id)
 
+    @reuse_bundle_reads()
     def continue_cached(self, payload):
         """An explicit reading action needs Core, not a model turn."""
         with self.lock:
@@ -1888,6 +1887,7 @@ class HostService:
                 raise WorkspaceError('clear_request_conflict', '请求已用于另一操作。')
             self._cancel_early_summary_locked()
             result = self.source_clear.execute(source_id, payload, busy=self.source_clear_busy(source_id))
+            self._cancel_explanations(lambda t: t['scope']['sourceId'] == source_id)
             self.changed()
             return {**self.snapshot(), 'clearOperation': result}
 
@@ -1920,6 +1920,7 @@ class HostService:
                     discussion_id = discussions.select(self.state, source_id)
                 result = self.reading_versions.reset(source_id, request_id, expected=expected, discussion_id=discussion_id,
                     capture=lambda plan, bundle: self._capture_reading_version(source_id, discussion_id, plan, bundle), clock=self.clock)
+                self._cancel_explanations(lambda t: t['scope']['sourceId'] == source_id)
                 self.visual_tasks.cancel_matching(lambda key: key[1] == source_id)
                 self._cancel_early_summary_locked()
                 worker = self.reading_workers.get(source_id)
@@ -1992,7 +1993,10 @@ class HostService:
 
     def reading_version_backup(self, source_id, reading_version):
         with self.lock:
-            return self.reading_versions.recover(source_id, reading_version)
+            backup = self.reading_versions.recover(source_id, reading_version)
+            if self.visual_tasks.enabled and backup.get('current'):
+                self._project_explanations([backup['current']], reading_version)
+            return backup
 
     def list_reading_versions(self, source_id):
         with self.lock:
@@ -2017,6 +2021,7 @@ class HostService:
         source_id, reading_version = selection['sourceId'], selection['readingVersion']
         if source_id == state.get('current_source_id') and selected_version(state, source_id) == reading_version:
             discussion_id = version_metadata(state, source_id)['discussion_id']
+            self._cancel_explanations(lambda t: t['scope']['sourceId'] == source_id)
             self.visual_tasks.cancel_matching(lambda key: key[1] == source_id)
             self._cancel_early_summary_locked()
             discussions.select(self.state, source_id, discussion_id=discussion_id)
@@ -2164,15 +2169,17 @@ class HostService:
                 if payload.get('readingVersion', reading_version) != reading_version:
                     raise WorkspaceError('reading_version_changed', '此讨论属于另一阅读轮次。')
                 preparation = self.reading_app.status(source_id, reading_version=reading_version)
+                if receipt is not None and receipt.get('sourceId') != source_id:
+                    raise ValueError('引用段落不属于当前讨论材料。')
+                reference_snapshot = self.core.reference(receipt) if receipt is not None else None
+                archived_reference = (reference_snapshot and preparation and preparation['status'] == 'bundle_changed'
+                                      and reference_snapshot['bundleVersion'] == preparation['bundle'])
                 prepared_translation = preparation and (preparation.get('segment_authority')
                     or (preparation.get('check') or {}).get('blocking'))
                 if pending_reset(state, source_id, reading_version) or (preparation
-                        and ('readingVersion' in payload or prepared_translation)
+                        and not archived_reference and ('readingVersion' in payload or prepared_translation)
                         and not (preparation['selected_ready'] or (preparation['ready'] and not preparation['candidate']))):
                     raise WorkspaceError('reading_not_ready', '当前轮次仍在准备，请完成后再开始对话。')
-                reference_snapshot = self.core.reference(receipt) if receipt is not None else None
-                if receipt is not None and receipt.get('sourceId') != source_id:
-                    raise ValueError('引用段落不属于当前讨论材料。')
                 discussion = self.discussion_app.bind(source_id=source_id, request_id=request_id,
                                                       content=payload.get('content', ''),
                                                       reading_version=reading_version,
@@ -2760,69 +2767,131 @@ class HostService:
 
         return self.visual_tasks.start(('discussion', source, scope['discussionId'], scope['messageId']), inputs, publish)
 
-    def request_chunk_visual(self, source_id, payload):
-        # A view requests just its selected, already rendered passage. Snapshot polling never schedules work.
+    def _project_explanations(self, chunks, version):
+        # Callers supply chunks from one Source, Bundle and Plan.
+        records = {}
+        context = None
+        for chunk in chunks:
+            scope = explanation.chunk_scope(chunk, version)
+            if not scope:
+                continue
+            chunk['contentRevision'] = scope['contentRevision']
+            key = (scope['chunkId'], scope['contentRevision'])
+            if key not in records:
+                path = explanation.cache_path(self.workspace, scope)
+                records[key] = None
+                if path.is_file():
+                    try:
+                        if context is None:
+                            context = self._explanation_context(scope)
+                        pack = explanation.build_context_pack(chunk, *context, chunk['relevantGlossary'], scope)
+                        records[key] = explanation.cached_record(path, pack)
+                    except (OSError, ValueError, WorkspaceError, StopIteration):
+                        # A stale derived artifact must never prevent reading the passage.
+                        pass
+            if records[key]:
+                chunk['explanation'] = records[key]
+
+    def _explanation_context(self, scope):
+        source = self.workspace / 'sources' / scope['sourceId']
+        chunks = _read_chunk_records(source / 'reading' / 'plans' / scope['planId'] / 'chunks.jsonl')
+        bundle = _source_bundle_at_version(source, scope['bundleVersion'])
+        return chunks, SourceBlocks(bundle)
+
+    def _explanation_pack(self, chunk, scope):
+        return explanation.build_context_pack(chunk, *self._explanation_context(scope), chunk['relevantGlossary'], scope)
+
+    def _explanation_event(self, task, kind, **data):
+        self.explanation_seq += 1
+        self.explanation_events.append(dict(taskId=task['id'], scope=task['scope'], seq=self.explanation_seq,
+                                            kind=kind, **data))
+        self.condition.notify_all()
+
+    def _cancel_explanations(self, matches):
+        for task_id, task in list(self.explanation_tasks.items()):
+            if matches(task):
+                self.explanation_tasks.pop(task_id)
+                task['stop'].set()
+                self.explanation_turns.cancel(scope=task_id, immediate=True, background=True)
+                self._explanation_event(task, 'cancelled')
+
+    def cancel_chunk_explanation(self, source_id, task_id):
         with self.lock:
-            if not self.visual_tasks.enabled:
-                return None
+            self._cancel_explanations(lambda t: t['id'] == task_id and t['scope']['sourceId'] == source_id)
+
+    def request_chunk_explanation(self, source_id, payload):
+        with self.lock:
             version = payload.get('readingVersion')
             state = _read_document(self.workspace / 'state.json')
-            if (type(version) is not int or selected_version(state, source_id) != version
-                    or state.get('current_source_id') != source_id
+            question = payload.get('question')
+            if question is not None and not isinstance(question, str):
+                raise ValueError('问题格式无效')
+            if 'force' in payload and type(payload['force']) is not bool:
+                raise ValueError('重试参数格式无效')
+            if (not self.visual_tasks.enabled or self.shutting_down or type(version) is not int
+                    or state.get('current_source_id') != source_id or selected_version(state, source_id) != version
                     or self.state.get('discussionSourceId') not in (None, source_id)
-                    or not self.state['displayReading'] or not has_started_reading(state['sources'].get(source_id, {}))):
-                return None
-            try:
-                reviewed = self.reading_app.review(source_id=source_id, plan_id=payload.get('planId'), chunk_id=payload.get('chunkId'))
-            except WorkspaceError:
-                return None
-            chunk = self.core.project_chunk(reviewed)
-            scope = chunk_scope(chunk, version)
-            if not scope or scope['answerRevision'] != payload.get('answerRevision'):
-                return None
-            session = self.state['sessionId']
-            selection = (session, state.get('reading_revision', 0), tuple(scope.values()))
-            retry = selection == self.chunk_visual_request
-            if retry and not self.chunk_visual_retryable:
-                return None
-            self.chunk_visual_request = selection
-            self.chunk_visual_retryable = False
-            key = ('reading', source_id)
-            self.visual_tasks.cancel_matching(lambda key: key[0] == 'reading')
-            path = visual_path(self.workspace, chunk, version)
-            if cached_visual(path, scope) is not None:
-                return None
-            refs = {}
-            def inputs():
-                bundle = _source_bundle_at_version(self.workspace / 'sources' / source_id, scope['bundleVersion'])
-                arguments = chunk_inputs(chunk, scope, SourceBlocks(bundle))
-                refs.update({r['evidenceId']: dict(line=r['sourceLines'][0], quote=r['quote']['exact']) for r in arguments['evidence']})
-                return arguments
+                    or not self.state['displayReading'] or not has_started_reading(state['sources'][source_id])
+                    or state['sources'][source_id]['current_plan_id'] != payload.get('planId')):
+                raise ValueError('当前阅读版本已改变')
+            chunk = self.core.project_chunk(self.reading_app.review(source_id=source_id,
+                plan_id=payload['planId'], chunk_id=payload.get('chunkId')))
+            scope = explanation.chunk_scope(chunk, version)
+            if not scope or payload.get('contentRevision') != scope['contentRevision']:
+                raise ValueError('当前段内容已改变')
+            pack = self._explanation_pack(chunk, scope)
+            path = explanation.cache_path(self.workspace, scope)
+            self._cancel_explanations(lambda t: all(t['scope'][k] == scope[k] for k in ('sourceId', 'planId', 'chunkId')))
+            if not payload.get('force') and (record := explanation.cached_record(path, pack, question)):
+                return dict(cached=True, record=record)
+            task_id = uuid.uuid4().hex
+            task = dict(id=task_id, scope=scope, stop=threading.Event())
+            self.explanation_tasks[task_id] = task
+            self._explanation_event(task, 'started', evidenceIndex=pack['evidenceIndex'])
+            threading.Thread(target=self._generate_explanation, args=(task, pack, path, question), daemon=True).start()
+            return dict(cached=False, scope=scope, taskId=task_id)
 
-            def publish(record):
-                current = _read_document(self.workspace / 'state.json')
-                if (self.chunk_visual_request != selection or self.state['sessionId'] != session
-                        or current.get('current_source_id') != source_id or current.get('reading_revision', 0) != selection[1]
-                        or self.state.get('discussionSourceId') not in (None, source_id)
-                        or selected_version(current, source_id) != version
-                        or current['sources'][source_id].get('current_plan_id') != chunk['planId']
-                        or chunk_scope(self.core.reference(chunk), version) != scope):
-                    raise VisualRejected('scope')
-                used = {p['evidenceId'] for block in record['blocks'] for p in
-                        (block['edges'] if block['type'] == 'flow' else [p for s in block['series'] for p in s['points']])}
-                try:
-                    write_document(path, dict(visual=record, visualEvidence={k: r for k, r in refs.items() if k in used}))
-                except OSError:
-                    raise VisualRejected('storage') from None
-                if record['blocks']:
-                    self._publish_snapshot_locked()
+    def _generate_explanation(self, task, pack, path, question):
+        blocks = []
+        stop = task['stop']
+        scope = task['scope']
 
-            def finished(reason):
-                # Permit one fresh request for a transient failure on this selection.
-                self.chunk_visual_retryable = not retry and reason in ('timeout', 'storage', 'runtime')
+        def accept(block):
+            with self.lock:
+                if self.explanation_tasks.get(task['id']) is task:
+                    blocks.append(block)
+                    self._explanation_event(task, 'block', block=block)
 
-            self.visual_tasks.start(key, inputs, publish, finished=finished)
-            return None
+        framer = explanation.NdjsonLineFramer(pack['evidenceIndex'], accept)
+        try:
+            self.explanation_turns.run_streaming(explanation.canonical(dict(pack, question=question)),
+                instructions=explanation.INSTRUCTIONS, on_delta=framer.feed, scope=task['id'], cancelled=stop.is_set)
+            framer.finish()
+            with self.lock:
+                if stop.is_set():
+                    return
+                if not blocks:
+                    raise ValueError('没有可显示的讲解块')
+                state = _read_document(self.workspace / 'state.json')
+                source = scope['sourceId']
+                if (state.get('current_source_id') != source or state['sources'][source]['current_plan_id'] != scope['planId']
+                        or selected_version(state, source) != scope['readingVersion']):
+                    raise ValueError('阅读上下文已改变')
+                current = self.core.reference(scope, reading_version=scope['readingVersion'])
+                if (explanation.chunk_scope(current, scope['readingVersion']) != scope or
+                        self._explanation_pack(current, scope)['contextPackHash'] != pack['contextPackHash']):
+                    raise ValueError('段落上下文已改变')
+                record = dict(schemaVersion=2, scope=scope, contextPackHash=pack['contextPackHash'],
+                              promptVersion=explanation.PROMPT_VERSION, question=question, blocks=blocks,
+                              evidenceIndex=pack['evidenceIndex'], completedAt=datetime.now(timezone.utc).isoformat())
+                write_document(path, record)
+                self._explanation_event(task, 'completed', record=record, rejected=framer.rejected)
+                self.explanation_tasks.pop(task['id'])
+                self._publish_snapshot_locked()
+        except Exception:
+            with self.lock:
+                if self.explanation_tasks.pop(task['id'], None):
+                    self._explanation_event(task, 'failed')
 
     def acknowledge_visual(self, source, payload):
         with self.lock:
@@ -3046,7 +3115,7 @@ class HostService:
                 self.stream_messages[message['messageId']] = message
                 # Preserve existing durability: every applied fragment is saved.
                 # Reading receipts are business changes, never token side effects.
-                self.store.save()
+                self.store.save_stream_message(message)
                 self.generation += 1
                 self.condition.notify_all()
             else:
@@ -3200,6 +3269,7 @@ class HostService:
             if self.resetting:
                 raise ValueError('正在新建会话。')
             self.resetting = True
+            self._cancel_explanations(lambda t: True)
             self.visual_tasks.cancel_matching(lambda key: True)
             self._cancel_early_summary_locked()
             worker = self.worker
@@ -3239,6 +3309,7 @@ class HostService:
         self.retention_worker.join(timeout=5)
         with self.lock:
             self.shutting_down = True
+            self._cancel_explanations(lambda t: True)
             self.visual_tasks.close()
             self._cancel_early_summary_locked()
         self.setup.close()

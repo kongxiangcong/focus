@@ -1,8 +1,13 @@
 ---
 status: accepted
+amended_by:
+  - docs/adr/0034-source-bound-answer-evidence.md
+  - docs/adr/0035-close-reading-completion-and-reset.md
 ---
 
 # Prepare all reading chunks before opening
+
+> 注：本决定中“首次打开仅进结构导读、未读段不可预览”的展示限制已被 [ADR 0034](0034-source-bound-answer-evidence.md) 与 [ADR 0035](0035-close-reading-completion-and-reset.md) 修订：现行统一阅读在全部准备就绪后同时开放全文对话与逐段精读；“开启前完成全部准备”的核心门槛继续有效。
 
 The 2026-10-11 Article Structure decision separates opening from starting the body.
 An explicit open or replacement-Plan activation selects the prepared Plan but leaves

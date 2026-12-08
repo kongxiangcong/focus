@@ -5,9 +5,10 @@
 .reader-structure-status small { color:var(--reader-muted); white-space:nowrap; font-variant-numeric:tabular-nums; }
 .reader-structure-status button { flex-shrink:0; }
 
-.article-structure { max-width:720px; margin:0 auto; padding:40px 0 56px; }
-.article-structure h1 { font:600 24px/1.5 var(--reader-serif); margin:0 0 6px; letter-spacing:-.01em; overflow-wrap:anywhere; }
-.article-structure-kicker { color:var(--reader-accent-ink); font-size:11px; letter-spacing:.12em; margin:0 0 24px; }
+/* The prose column is whatever `--reader-column` resolves to for the chosen 行宽;
+   the structure page must not cap itself below it or the dock and text disagree. */
+.article-structure { max-width:100%; margin:0 auto; padding:40px 0 56px; }
+.article-structure h1 { font:600 24px/1.5 var(--reader-serif); margin:0 0 20px; letter-spacing:-.01em; overflow-wrap:anywhere; }
 .article-structure ul { list-style:none; margin:0; padding-left:16px; border-left:1px solid var(--reader-line); }
 .article-structure > ul { padding-left:0; border-left:0; }
 .article-structure li { margin:0; padding:10px 0 10px 12px; border-left:2px solid transparent; }

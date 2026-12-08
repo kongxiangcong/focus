@@ -261,6 +261,14 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
   const isCurrentSource = useCallback(() => mounted.current && (
     selectionGeneration === undefined || !!isCurrentSelection?.(selectionGeneration, sourceId)
   ), [selectionGeneration, isCurrentSelection, sourceId]);
+  useEffect(() => {
+    // Resolve common KaTeX metrics while the source document is being fetched.
+    if (!visible || !window.document.fonts) return;
+    void Promise.allSettled([
+      window.document.fonts.load('16px KaTeX_Main'),
+      window.document.fonts.load('italic 16px KaTeX_Math'),
+    ]);
+  }, [visible]);
   const [document, setDocument] = useState<ReadingDocument | null>(null), [opening, setOpening] = useState<ReadingOpening | null>(null);
   const [documentError, setDocumentError] = useState("");
   const [openingError, setOpeningError] = useState("");
@@ -332,7 +340,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
       if (visible) (opener.isConnected ? opener : notesButton.current)?.focus({ preventScroll: true });
     }
   }, [notesOpen, visible, activeNoteId]);
-  const [share, setShare] = useState(() => Math.max(40, Math.min(70, Number(safeRead("focus.sourceShare")) || 60)));
+  const [share, setShare] = useState(() => Math.max(40, Math.min(70, Number(safeRead("focus.sourceShare")) || 64)));
   const readingVersion = view.readingVersion ?? undefined;
   const versionArg: [] | [number] = readingVersion === undefined ? [] : [readingVersion];
   const scope = `${view.workspace?.workspaceId ?? "local"}:${sourceId}:${view.sourceGeneration ?? view.resetVersion ?? 0}`;
@@ -818,8 +826,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
     try {
       const raw = safeRead(bookmark) ?? (document.readingVersion === 1 ? safeRead(legacyBookmark) : null);
       const local = raw ? JSON.parse(raw) : null;
-      const saved = document.bookmark ?? local ?? (view.readingStarted && view.navigationCurrent?.bundleVersion === document.bundleVersion
-        ? { line: view.navigationCurrent.sourceLines[0], offset: 0 } : null);
+      const saved = document.bookmark ?? local;
       if (saved && Number.isSafeInteger(saved.line)) {
         const section = directory.order.find(item => item.position.lines[0] === saved.line);
         if (showingTranslation && section && !section.translatedHeading && directoryJump !== section) {
@@ -830,7 +837,11 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
         const node = paperBlockAt(pane, { lines: [saved.line, saved.line], offset: saved.sourceOffset });
         if (node && Number.isFinite(saved.fraction)) restoreReadingLine(pane, node, saved.fraction);
         else if (node && Number.isFinite(saved.offset)) pane.scrollTop += node.getBoundingClientRect().top - pane.getBoundingClientRect().top + saved.offset;
-        if (node && section) directoryAnchor.current = { top: pane.scrollTop, position: section.position };
+        // If restoring a near-start bookmark bisects the title, show the complete opening.
+        const title = pane.querySelector("h1")?.getBoundingClientRect();
+        const top = pane.getBoundingClientRect().top;
+        if (title && title.top < top && title.bottom > top) pane.scrollTop = 0;
+        if (pane.scrollTop > 0 && node && section) directoryAnchor.current = { top: pane.scrollTop, position: section.position };
         if (!document.bookmark && local && document.readingVersion !== undefined) {
           host.saveReadingViewBookmark?.(sourceId, { readingVersion: document.readingVersion, bundleVersion: document.bundleVersion,
             line: local.line, sourceOffset: local.sourceOffset, fraction: local.fraction, offset: local.offset });
@@ -1029,7 +1040,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
     <div className="source-reader-columns">
       <div className="source-original-pane">
         <button type="button" className="source-mobile-toggle source-mobile-return" onClick={() => { stopNavigation(); setMobile("chat"); }}>返回对话</button>
-        {(directory.roots.length > 0 || showLanguageControls || originalHref) && <div className="source-original-toolbar">
+        {((!document && !documentError) || directory.roots.length > 0 || showLanguageControls || originalHref) && <div className="source-original-toolbar">
           {!!directory.roots.length && <button type="button" className="source-directory-toggle" aria-expanded={directoryOpen} aria-controls={directoryId}
             onClick={toggleDirectory}><ListOutline />目录</button>}
           {showLanguageControls && <div className="paper-view-controls" role="group" aria-label="正文语言">
@@ -1077,7 +1088,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
             {document ? showingTranslation ? <TranslatedPaper document={document} evidence={paperLocations}
               fallback={paperFallback} originalMarks={permanentMarks} notes={sharedNotes} noteLinks={noteLinks}
               originalSection={directoryJump && !directoryJump.translatedHeading ? directoryJump.position.lines : undefined} /> :
-              <article><MarkdownContent text={document.markdown} sourceId={sourceId} marks={permanentMarks} sourceEvidence={sourceInput} bodyRef={sourceBody} /></article> :
+              <article lang={document.language}><MarkdownContent text={document.markdown} sourceId={sourceId} marks={permanentMarks} sourceEvidence={sourceInput} bodyRef={sourceBody} /></article> :
               <span role="status" className="source-loading">加载中…</span>}
           </ActiveSourceCitation.Provider>
           </div>

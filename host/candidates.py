@@ -39,6 +39,44 @@ class CandidateTurns:
                               tool_handler=tool_handler, scope=scope, cancelled=cancelled)
         return result
 
+    def run_streaming(self, prompt, *, instructions, on_delta, scope, timeout=90, cancelled=None, usage=None):
+        deadline = time.monotonic() + timeout
+        done = threading.Event()
+        stopped = threading.Event()
+        errors = []
+
+        def expired():
+            return stopped.is_set() or time.monotonic() >= deadline or (cancelled and cancelled())
+
+        def forward(delta):
+            if not expired():
+                on_delta(delta)
+
+        def execute():
+            try:
+                self._run(prompt, instructions=instructions, timeout=timeout, tools=[], on_delta=forward,
+                          deadline=deadline, submission=True, scope=scope, cancelled=expired, usage=usage)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+
+        # Backend startup and close can themselves block beyond the turn deadline.
+        threading.Thread(target=execute, daemon=True).start()
+        try:
+            while not expired():
+                if done.wait(min(.1, max(0, deadline - time.monotonic()))):
+                    if errors:
+                        raise errors[0]
+                    return
+            if cancelled and cancelled():
+                raise InterruptedError('任务已取消。')
+            raise TimeoutError('任务等待超时。')
+        finally:
+            if not done.is_set():
+                stopped.set()
+                self.cancel(scope=scope, immediate=True, background=True)
+
     def run_structured_json(self, prompt, *, instructions, timeout, image=None):
         return self._run(prompt, instructions=instructions, timeout=timeout, tools=[], inspection=True, image=image)
 
@@ -103,7 +141,7 @@ class CandidateTurns:
             # after the authoritative tool submission has reached the reader.
 
     def _run(self, prompt, *, instructions, timeout, tools, tool_handler=None, scope=None, cancelled=None,
-             inspection=False, image=None, deadline=None, submission=False, usage=None):
+             inspection=False, image=None, deadline=None, submission=False, usage=None, on_delta=None):
         if cancelled and cancelled():
             raise InterruptedError('任务已取消。')
         deadline = time.monotonic() + timeout if inspection else deadline
@@ -145,6 +183,7 @@ class CandidateTurns:
                     options['images'] = (attachment,)
                 backend.start_turn(prompt=prompt, **options)
                 messages = {}
+                streamed = set()
                 if deadline is None:
                     deadline = time.monotonic() + timeout
                 while not backend.closed and time.monotonic() < deadline:
@@ -177,9 +216,20 @@ class CandidateTurns:
                                 usage['observeTokens'](count)
                     elif method == 'message/delta':
                         key = params['itemId']
-                        messages[key] = messages.get(key, '') + params.get('delta', '')
+                        delta = params.get('delta', '')
+                        if on_delta and delta:
+                            streamed.add(key)
+                            on_delta(delta)
+                        else:
+                            messages[key] = messages.get(key, '') + delta
                     elif method == 'message/completed':
-                        messages[params['itemId']] = params.get('text', '')
+                        key = params['itemId']
+                        if on_delta:
+                            if key not in streamed and params.get('text'):
+                                on_delta(params['text'])
+                                streamed.add(key)
+                        else:
+                            messages[key] = params.get('text', '')
                     elif method == '_transport_error':
                         raise CandidateTransportError(safe_backend_error(params.get('message')))
                     elif method == 'turn/completed':

@@ -1,5 +1,7 @@
 # 专题知识库：目录与本地工作流
 
+> **状态：历史归档文档（已过时）。** 本文记录早期 `workspace/` 与单篇 PDF 阶段的工作流；现行工作区归属、统一准备、双栏对话与阅读版本管理请以 [CONTEXT.md](../CONTEXT.md)、[docs/project-structure.md](project-structure.md) 及 [ADR 0020](adr/0020-portable-workspaces-with-first-run-selection.md) / [ADR 0035](adr/0035-close-reading-completion-and-reset.md) 为准。
+
 `focus/workspace/` 是默认私人文件数据库，由 `--workspace` / `FOCUS_WORKSPACE` 指定时使用那个目录，网页与技能必须指向同一个绝对路径。目录已被 Git 忽略；对话保存在其外的 Host 数据库。
 
 ```text

@@ -110,7 +110,8 @@ class SourceLibrary:
 
     def sources(self) -> list[dict[str, Any]]:
         sources: list[dict[str, Any]] = []
-        staging = {p for t in self.deleted_sources().values() for p in t.get('cleanup_paths', [])}
+        staging = {p for t in self.deleted_sources().values() if t.get('pending_cleanup')
+                   for p in t.get('cleanup_paths', [])}
         for source_path in sorted((self.workspace / "sources").glob("*/source.yaml")):
             # Registration becomes visible only after the atomic directory rename.
             # A concurrent reader must not open staging metadata (including on

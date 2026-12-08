@@ -76,17 +76,17 @@
 .mist-reading-actions .reader-dock-tools > button:active:not(:disabled) { transform:scale(.97); }
 .mist-reading-actions .reader-dock-tools > button > svg { width:16px; height:16px; flex:none; }
 .mist-reading-actions .reader-side-toggle[aria-expanded=true] { color:var(--reader-ink); background:var(--reader-selected); }
-.mist-reading-actions .focus-reader__continue { min-height:var(--reader-action-h);
+.mist-reading-actions .reader-dock-tools > .focus-reader__continue { min-height:var(--reader-action-h);
   padding:0 14px 0 16px; border:0; border-radius:var(--reader-pill); gap:6px; background:var(--reader-action); color:var(--reader-on-action);
   border-color:var(--reader-action); font-weight:500; }
-.mist-reading-actions .focus-reader__continue:hover:not(:disabled) { background:var(--reader-action-hover); color:var(--reader-on-action); }
-.mist-reading-actions .focus-reader__continue:disabled { background:var(--reader-surface-1); color:var(--reader-faint); opacity:1; }
+.mist-reading-actions .reader-dock-tools > .focus-reader__continue:hover:not(:disabled) { background:var(--reader-action-hover); color:var(--reader-on-action); }
+.mist-reading-actions .reader-dock-tools > .focus-reader__continue:disabled { background:var(--reader-surface-1); color:var(--reader-faint); opacity:1; }
 .mist-reading-actions__status { flex-basis:100%; font-size:12px; color:var(--reader-muted); }
 .mist-reading-actions .reader-location-badge { display:flex; align-items:center; gap:8px; flex:1 1 180px; max-width:320px; min-width:0; min-height:var(--reader-action-h);
   padding:0 12px; border:0; border-radius:var(--reader-pill);
   background:var(--reader-surface-1); color:var(--reader-ink); font-size:12px; text-align:left; }
 .mist-reading-actions .reader-location-badge:hover:not(:disabled) { background:color-mix(in srgb, var(--reader-ink) 6%, var(--reader-surface-1)); }
-.reader-location-badge small { flex-shrink:0; font-variant-numeric:tabular-nums; color:var(--reader-muted); }
+.reader-location-badge small { flex-shrink:0; padding-right:8px; border-right:1px solid var(--reader-line); font-variant-numeric:tabular-nums; color:var(--reader-muted); }
 .reader-location-badge span { font-weight:500; color:var(--reader-ink); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 /* Composer: inline Editor + Notices (ADR 0028). */
@@ -308,7 +308,7 @@
   .focus-reader.focus-mist button { min-height:40px; }
   .focus-mist .mist-reading-actions .reader-dock-tools > button { flex:0 0 auto; min-height:var(--reader-action-h); }
   .mist-reading-actions::-webkit-scrollbar { display:none; }
-  .mist-reading-actions .focus-reader__continue { flex:0 0 auto; }
+  .mist-reading-actions .reader-dock-tools > .focus-reader__continue { flex:0 0 auto; }
 }
 
 .focus-reference > button:first-child { flex:1; min-width:0; }
@@ -343,8 +343,10 @@
   .reader-scroll-notice button, .focus-review-banner button[aria-label^="关闭"] { min-height:44px; min-width:44px; }
 }
 
-/* Notices remain inside the dock, never over the article. */
-.focus-mist .mist-reading-actions { max-width:calc(var(--reader-column) + var(--reader-notes-width) + 48px); column-gap:var(--reader-gap-sm); row-gap:var(--reader-gap-xs); }
+/* Notices remain inside the dock, never over the article. The dock pays for the
+   notes rail only while that rail is open, so its edges follow the text column. */
+.focus-mist .mist-reading-actions { max-width:calc(var(--reader-column) + 48px); column-gap:var(--reader-gap-sm); row-gap:var(--reader-gap-xs); }
+.focus-mist[data-side-open=true] .mist-reading-actions { max-width:calc(var(--reader-column) + var(--reader-notes-width) + 48px); }
 .reader-dock-context { display:flex; align-items:center; flex-wrap:wrap; gap:var(--reader-gap-xs); min-width:0; flex:1 1 240px; }
 .reader-dock-context .reader-location-badge { flex:1 1 120px; max-width:240px; }
 .reader-navigation-notices { display:flex; align-items:center; flex-wrap:wrap; gap:var(--reader-gap-xs); min-width:0; }

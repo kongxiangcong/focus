@@ -1,8 +1,15 @@
 ---
-status: accepted
+status: superseded
+superseded_by:
+  - docs/adr/0007-selectable-agent-backends.md
+  - docs/adr/0020-portable-workspaces-with-first-run-selection.md
+  - docs/adr/0021-simple-backend-setup-and-apply.md
+  - docs/adr/0035-close-reading-completion-and-reset.md
 ---
 
 # Run the FOCUS web conversation through a local App Server host
+
+> 注：本 ADR 中关于固定 Codex App Server 版本、库外 Host SQLite 存放位置、独立归档重置会话及逐段即时翻译的条款，已分别被 ADR 0007 / 0010 / 0020 / 0021 / 0035 取代；本地 Python HTTP Host 作为真实默认后端的架构原则继续沿用。
 
 The standalone application now defaults to a real Python Host. Fixture mode is explicit
 (`VITE_FOCUS_READER_BASE_URL=fixture`); HTTP failures never fall back to fixtures.

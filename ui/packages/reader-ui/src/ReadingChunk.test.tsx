@@ -25,20 +25,17 @@ it("defaults to cached translation and reveals the original only on request", ()
   fireEvent.click(screen.getByRole("button", { name: "查看原文" }));
   expect(screen.getByText("Foreign original")).toBeVisible();
 });
-it("keeps the verified close-reading flow on language switch and drops it on version change", async () => {
-  const reading = { ...chunk, translation: "缓存译文", presentationStatus: "presented" as const,
-    bundleVersion: "b", answerRevision: "r",
-    visualEvidence: { "L3.1": { line: 3, quote: "addition before second nonlinearity." } },
-    visual: { schemaVersion: 1, sourceId: "demo", bundleVersion: "b", discussionId: "reading:1:plan-001",
-      messageId: "chunk-001", answerRevision: "r", blocks: [{ id: "he", type: "flow", title: "残差块", arrowMeaning: "运算顺序",
-        nodes: [{ id: "a", label: "addition" }, { id: "b", label: "second nonlinearity" }],
-        edges: [{ from: "a", to: "b", relation: "before", evidenceId: "L3.1" }] }] } };
-  const { rerender } = render(<ReadingChunk chunk={reading} visualVersion={1} onReference={vi.fn()} />);
-  expect(await screen.findByRole("figure", {}, { timeout: 5000 })).toBeVisible();
+it("opens cached evidence outside the annotation body and keeps it through a language switch", () => {
+  const reading: ReaderChunk = { ...chunk, translation: "缓存译文", presentationStatus: "presented",
+    explanation: { schemaVersion: 2, contextPackHash: "hash", completedAt: "now", promptVersion: "v2",
+      scope: { sourceId: "demo", planId: "plan-001", chunkId: "chunk-001", bundleVersion: "b", readingVersion: 1, contentRevision: "r" },
+      question: null, evidenceIndex: { C: { role: "current", lines: [1,1], quote: "原文依据", kind: "prose" } },
+      blocks: [{ type: "text", id: "lead", markdown: "简短讲解", evidence: ["C"] }] } };
+  const start = vi.fn();
+  render(<ReadingChunk chunk={reading} onReference={vi.fn()} onExplain={start} />);
+  fireEvent.click(screen.getByRole("button", { name: "梳理这段" }));
+  fireEvent.click(screen.getByRole("button", { name: "L1" }));
   fireEvent.click(screen.getByRole("button", { name: "查看原文" }));
-  expect(screen.getByRole("figure")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "[1]" }));
-  expect(screen.getByText("addition before second nonlinearity.")).toBeVisible();
-  rerender(<ReadingChunk chunk={reading} visualVersion={2} onReference={vi.fn()} />);
-  expect(screen.queryByRole("figure")).toBeNull();
+  expect(screen.getByText("原文依据").closest("[data-anno-ui]")).toBeVisible();
+  expect(start).not.toHaveBeenCalled();
 });

@@ -5,7 +5,6 @@ packages:
 
 allowBuilds:
   esbuild: true
-  "@openuidev/lang-core": false
 
 minimumReleaseAgeExclude:
   - '@deepseek-ai/dsh-brand@0.1.7-rc.2'

@@ -162,6 +162,14 @@
   --reader-drawer:420px;
   --reader-inspector:400px;
   --reader-library-content:1080px;
+  /* Layout rails (design language v1): one inset per surface, one prose measure,
+     one directory rail. Components must not invent their own pads. */
+  --reader-rail:12px;
+  --reader-panel-rail:20px;
+  --reader-measure:720px;
+  --reader-toc-w:208px;
+  --reader-status-col:168px;
+  --reader-badge-w:120px;
   /* Compatibility aliases for pre-existing consumers; not a second table. */
   --reader-control-height:var(--reader-control-h);
   --reader-panel-radius:var(--reader-card-radius);
