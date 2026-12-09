@@ -57,6 +57,26 @@ class ReadingProgressTests(unittest.TestCase):
         return {'sourceId': 'fixture-paper', 'planId': view['current']['planId'],
                 'chunkId': view['current']['chunkId'], 'readingRevision': view['readingRevision']}
 
+    def test_source_document_checks_preparation_once_and_rechecks_bundle(self):
+        core = self.host.reading_app.core
+        with patch.object(core, 'status', wraps=core.status) as status:
+            document = self.host.source_document('fixture-paper')
+        self.assertEqual(1, status.call_count)
+        self.assertEqual(document['readingPlan']['planId'], document['translation']['planId'])
+        self.assertEqual(3, len(document['translation']['chunks']))
+
+        original = core.document_reading
+        content = self.workspace / 'sources/fixture-paper/parser-bundle/content.md'
+
+        def replace_after_projection(*args, **kwargs):
+            result = original(*args, **kwargs)
+            content.write_bytes(content.read_bytes() + b'\nUpdated source.\n')
+            return result
+
+        with patch.object(core, 'document_reading', side_effect=replace_after_projection):
+            with self.assertRaisesRegex(WorkspaceError, '原文版本已改变'):
+                self.host.source_document('fixture-paper')
+
     def test_continue_projects_window_and_preparation_once(self):
         receipt = self.receipt()
         request = uuid.uuid4().hex

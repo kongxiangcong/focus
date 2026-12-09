@@ -728,23 +728,28 @@ class HostService:
             self.source_clear.recover()
             version = self.reading_app.core._reading_version(source_id)
             document = SourceReading(self.workspace).document(source_id, reading_version=version)
-            bundle = _source_bundle_at_version(self.workspace / 'sources' / source_id, document['bundleVersion'])
-            from core.source_provenance import SOURCE_ORIGINALS
-            source = SourceBlocks(bundle, document['markdown'])
-            document['blocks'] = [
-                {'blockId': block['block_id'], 'offsets': block['offsets'],
-                 'sourceLines': source.line_span(*block['offsets']),
-                 **({'pageNumber': block['page']} if 'page' in block else {})}
-                for block in source.blocks]
-            if source.sections is not None:
-                document['sections'] = source.sections
-            document['language'] = self.reading_app.core.source_language(source_id, reading_version=version)
-            document['readingPlan'] = self.reading_app.core.note_plan(source_id, document['bundleVersion'], source, reading_version=version)
-            if (bundle / SOURCE_ORIGINALS['paper_pdf']).is_file():
-                document['pdf'] = source.pdf
-            document['translation'] = self.reading_app.core.shared_translation(source_id, document, source=source, reading_version=version)
-            document['readingVersion'] = version
-            document['bookmark'] = self.reading_versions.bookmark(source_id, document['readingVersion'])
+            with reuse_bundle_reads():
+                bundle = _source_bundle_at_version(self.workspace / 'sources' / source_id, document['bundleVersion'])
+                from core.source_provenance import SOURCE_ORIGINALS
+                source = SourceBlocks(bundle, document['markdown'])
+                document['blocks'] = [
+                    {'blockId': block['block_id'], 'offsets': block['offsets'],
+                     'sourceLines': source.line_span(*block['offsets']),
+                     **({'pageNumber': block['page']} if 'page' in block else {})}
+                    for block in source.blocks]
+                if source.sections is not None:
+                    document['sections'] = source.sections
+                document['language'] = self.reading_app.core.source_language(source_id, reading_version=version)
+                if (bundle / SOURCE_ORIGINALS['paper_pdf']).is_file():
+                    document['pdf'] = source.pdf
+                document['readingPlan'], document['translation'] = self.reading_app.core.document_reading(
+                    source_id, document, source, reading_version=version)
+                document['readingVersion'] = version
+                document['bookmark'] = self.reading_versions.bookmark(source_id, document['readingVersion'])
+            # Check the live identity again after dropping the projection's Bundle cache.
+            if (self.reading_app.core._reading_version(source_id) != version
+                    or self.source_notes.bundle_version(source_id, version) != document['bundleVersion']):
+                raise WorkspaceError('source_bundle_changed', '原文版本已改变，请重新打开。')
             return document
 
     def complete_source(self, source_id, payload):
