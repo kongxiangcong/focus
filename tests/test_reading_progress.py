@@ -88,6 +88,25 @@ class ReadingProgressTests(unittest.TestCase):
             self.assertLessEqual(preparation.call_count, 1)
         self.host.progress_workers[request].join(3)
 
+    def test_continue_from_current_window_skips_full_projection_and_replay_keeps_receipt(self):
+        baseline = self.host.snapshot()
+        request = uuid.uuid4().hex
+        payload = {'receipt': self.receipt(), 'requestId': request, 'readingWindowRevision': baseline['revision']}
+        with patch.object(self.host, '_project_snapshot', side_effect=AssertionError('full snapshot on Continue')):
+            update = self.host.continue_cached(payload)['readingUpdate']
+        self.host.progress_workers[request].join(3)
+        self.assertEqual(baseline['revision'], update['baseRevision'])
+        self.assertEqual('chunk-002', update['window']['current']['chunkId'])
+        self.assertNotIn('preparations', update['window'])
+        self.assertNotIn('workItems', update['window'])
+        self.assertEqual(update['window']['readingOperation'], self.host.reading_request_result(request))
+
+        replay = self.host.continue_cached(payload)
+        self.assertIn('preparations', replay)
+        self.assertEqual(update['window']['readingOperation'], replay['readingOperation'])
+        self.assertEqual(update['window']['current'], replay['current'])
+        self.assertEqual(1, len(self.host.progress_core.list('fixture-paper')))
+
     def test_continue_and_finish_record_exact_chunks_without_runtime(self):
         first = self.receipt()
         request_id = uuid.uuid4().hex

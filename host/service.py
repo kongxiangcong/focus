@@ -280,10 +280,7 @@ class HostService:
         self._disk_memo[key] = (stamp, copy.deepcopy(value))
         return value
 
-    @reuse_bundle_reads()
-    def _project_snapshot(self, *, status_notifications=None):
-        # The overview fallback and task list share one readiness check per projection.
-        preparation_status = cache(self.reading_app.status)
+    def _project_reading_window(self, preparation_status):
         window = self.core.window()
         discussion_source = self.state.get('discussionSourceId')
         if discussion_source and discussion_source != window['source']['sourceId']:
@@ -299,7 +296,6 @@ class HostService:
         window['sessionId'] = self.state['sessionId']
         window['workspace'] = {**self.lease.manifest, 'instanceId': self.lease.instance_id,
                                'path': str(self.workspace)}
-        window['configuration'] = self.configuration_status()
         window['sessionFresh'] = not self.state['displayReading']
         window['navigationCurrent'] = window['current']
         state_path = self.workspace / 'state.json'
@@ -404,6 +400,14 @@ class HostService:
         for key in ('noteFeedback', 'noteOperation', 'highlightOperation'):
             operation = self.state.get(key)
             window[key] = operation if operation and (operation.get('sourceId'), operation.get('readingVersion', 1)) == (note_source, version) else None
+        return window, selected_state, state_stamp
+
+    @reuse_bundle_reads()
+    def _project_snapshot(self, *, status_notifications=None):
+        # The overview fallback and task list share one readiness check per projection.
+        preparation_status = cache(self.reading_app.status)
+        window, selected_state, state_stamp = self._project_reading_window(preparation_status)
+        window['configuration'] = self.configuration_status()
         sources_overview = SourceLibrary(self.workspace).overview()
         window['blog'] = self._blog_summary(overview=sources_overview)
         preparations = {}
@@ -1722,6 +1726,8 @@ class HostService:
             self._library_idle()
             if payload.get('pendingNotes'):
                 raise ValueError('Continue 不保存旧 Chunk Notes；请使用 Source Notes。')
+            base_revision = payload.get('readingWindowRevision')
+            use_reading_update = type(base_revision) is int and base_revision == self.generation
             receipt = payload.get('receipt') or {}
             newly_committed = self.reading_request_result(payload.get('requestId')) is None
             selected = json.loads((self.workspace / 'state.json').read_text(encoding="utf-8"))['sources'].get(receipt.get('sourceId'), {})
@@ -1746,9 +1752,15 @@ class HostService:
             if result['operation'] == 'browse':
                 self._append_reading({'sourceId': result['source_id'], 'planId': result['plan_id'], 'chunkId': result['chunk_id']})
                 self.changed()
-            window = {**self.snapshot(), 'readingOperation': result}
-            if result['operation'] == 'browse':
-                window['reviewChunk'] = self.core.reference({'sourceId': result['source_id'], 'planId': result['plan_id'], 'chunkId': result['chunk_id']})
+            if use_reading_update and newly_committed and result['operation'] != 'browse':
+                reading, _, _ = self._project_reading_window(self.reading_app.status)
+                window = {'readingUpdate': {'baseRevision': base_revision, 'window': {
+                    **reading, 'readingOperation': result,
+                }}}
+            else:
+                window = {**self.snapshot(), 'readingOperation': result}
+                if result['operation'] == 'browse':
+                    window['reviewChunk'] = self.core.reference({'sourceId': result['source_id'], 'planId': result['plan_id'], 'chunkId': result['chunk_id']})
             if newly_committed and result.get('progress_id'):
                 self._start_progress(result['progress_id'])
             return window

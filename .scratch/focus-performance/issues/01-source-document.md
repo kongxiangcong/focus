@@ -1,6 +1,6 @@
 # 01 原文请求内复用
 
-Status: claimed
+Status: resolved
 Priority: P0
 Blocked by: none
 
@@ -14,3 +14,7 @@ Blocked by: none
 
 - 真正的文档入口只运行一次准备状态计算，已准备 PDF 的完整响应保持一致。
 - 保留读取结束后独立复核 Bundle 的能力，覆盖读取期间原文变化。
+
+## Answer
+
+实现于 dffdf83。单次原文组装让计划与译文使用同一次准备核验，在请求内复用 Bundle 读取，退出复用作用域后重新查询当前阅读版本和 Bundle。回归用例断言核验次数并在投影完成时修改原文，确认后置版本检查拒绝过期输出。真实阅读库副本上的原文 JSON 摘要在两版相同；分阶段数据见[效率实测](../acceptance.md)。
