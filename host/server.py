@@ -39,6 +39,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, status, value, *, content_type='application/json; charset=utf-8', headers=None, cache_control='no-store'):
         data = json.dumps(value, ensure_ascii=False).encode() if content_type.startswith('application/json') else value
+        response = (status, bytes(data), content_type, tuple((headers or {}).items()), cache_control)
+        if self._defer_response:
+            self._pending_response = response
+            return
+        self._write_response(*response)
+
+    _defer_response = False
+
+    def _write_response(self, status, data, content_type, headers, cache_control):
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(data)))
@@ -46,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options', 'nosniff')
         if self.close_connection:
             self.send_header('Connection', 'close')
-        for name, val in (headers or {}).items():
+        for name, val in headers:
             self.send_header(name, val)
         self.end_headers()
         self.wfile.write(data)
@@ -214,7 +223,18 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 with app.operation(instance) as service:
                     self.active_service = service
-                    self._business_api(method, path)
+                    # Freeze the reply under admission. A slow client must not
+                    # keep the workspace locked while the socket drains.
+                    self._defer_response = True
+                    self._pending_response = None
+                    try:
+                        self._business_api(method, path)
+                        response = self._pending_response
+                    finally:
+                        self._defer_response = False
+                        self._pending_response = None
+                        self.active_service = None
+                self._write_response(*response)
         else:
             self.active_service = self.server.service
             self._business_api(method, path)

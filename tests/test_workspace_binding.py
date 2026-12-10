@@ -255,6 +255,46 @@ class WorkspaceBindingTests(unittest.TestCase):
                 app.close()
             fixture.tearDown()
 
+    def test_switch_during_response_keeps_old_bytes_and_rejects_next_old_request(self):
+        from host.server import Handler, Server
+        with test_directory() as root:
+            app = Workbench(settings_path=root / 'machine/settings.json')
+            first = app.bind({'mode': 'create', 'path': str(root), 'name': 'first'})
+            headers = {'X-FOCUS-Instance': first['workspace']['instanceId']}
+            sending, release = threading.Event(), threading.Event()
+            original = Handler.end_headers
+
+            def stall(handler):
+                sending.set()
+                release.wait(10)
+                original(handler)
+
+            with Server(('127.0.0.1', 0), app) as server, patch.object(Handler, 'end_headers', stall):
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+                try:
+                    conn.request('POST', '/library/topics', json.dumps({'title': 'first-only'}), headers)
+                    self.assertTrue(sending.wait(5))
+                    self.assertTrue(app.lock.acquire(timeout=1))
+                    app.lock.release()
+                    app.bind({'mode': 'create', 'path': str(root), 'name': 'second'})
+                    release.set()
+                    reply = conn.getresponse()
+                    self.assertEqual(200, reply.status)
+                    self.assertIn(b'first-only', reply.read())
+                    conn.request('POST', '/library/topics', json.dumps({'title': 'stale'}), headers)
+                    reply = conn.getresponse()
+                    self.assertEqual(400, reply.status)
+                    self.assertIn('工作区已更换', reply.read().decode())
+                    self.assertEqual([], app.host.library_topics())
+                finally:
+                    release.set()
+                    conn.close()
+                    server.shutdown()
+                    thread.join(3)
+                    app.close()
+
     def test_http_old_instance_and_busy_switch_are_rejected(self):
         from host.server import Server
         with test_directory() as root:
