@@ -4,6 +4,7 @@ import shutil
 import threading
 import unittest
 import uuid
+from unittest.mock import patch
 
 import reading_fixture
 from workspace_fixture import HostService
@@ -55,6 +56,56 @@ class ReadingProgressTests(unittest.TestCase):
         view = self.host.snapshot()
         return {'sourceId': 'fixture-paper', 'planId': view['current']['planId'],
                 'chunkId': view['current']['chunkId'], 'readingRevision': view['readingRevision']}
+
+    def test_source_document_checks_preparation_once_and_rechecks_bundle(self):
+        core = self.host.reading_app.core
+        with patch.object(core, 'status', wraps=core.status) as status:
+            document = self.host.source_document('fixture-paper')
+        self.assertEqual(1, status.call_count)
+        self.assertEqual(document['readingPlan']['planId'], document['translation']['planId'])
+        self.assertEqual(3, len(document['translation']['chunks']))
+
+        original = core.document_reading
+        content = self.workspace / 'sources/fixture-paper/parser-bundle/content.md'
+
+        def replace_after_projection(*args, **kwargs):
+            result = original(*args, **kwargs)
+            content.write_bytes(content.read_bytes() + b'\nUpdated source.\n')
+            return result
+
+        with patch.object(core, 'document_reading', side_effect=replace_after_projection):
+            with self.assertRaisesRegex(WorkspaceError, '原文版本已改变'):
+                self.host.source_document('fixture-paper')
+
+    def test_continue_projects_window_and_preparation_once(self):
+        receipt = self.receipt()
+        request = uuid.uuid4().hex
+        with patch.object(self.host.core, 'window', wraps=self.host.core.window) as window, patch.object(
+                self.host.reading_app, 'status', wraps=self.host.reading_app.status) as preparation:
+            result = self.host.continue_cached({'receipt': receipt, 'requestId': request})
+            self.assertEqual('chunk-002', result['current']['chunkId'])
+            self.assertEqual(1, window.call_count)
+            self.assertLessEqual(preparation.call_count, 1)
+        self.host.progress_workers[request].join(3)
+
+    def test_continue_from_current_window_skips_full_projection_and_replay_keeps_receipt(self):
+        baseline = self.host.snapshot()
+        request = uuid.uuid4().hex
+        payload = {'receipt': self.receipt(), 'requestId': request, 'readingWindowRevision': baseline['revision']}
+        with patch.object(self.host, '_project_snapshot', side_effect=AssertionError('full snapshot on Continue')):
+            update = self.host.continue_cached(payload)['readingUpdate']
+        self.host.progress_workers[request].join(3)
+        self.assertEqual(baseline['revision'], update['baseRevision'])
+        self.assertEqual('chunk-002', update['window']['current']['chunkId'])
+        self.assertNotIn('preparations', update['window'])
+        self.assertNotIn('workItems', update['window'])
+        self.assertEqual(update['window']['readingOperation'], self.host.reading_request_result(request))
+
+        replay = self.host.continue_cached(payload)
+        self.assertIn('preparations', replay)
+        self.assertEqual(update['window']['readingOperation'], replay['readingOperation'])
+        self.assertEqual(update['window']['current'], replay['current'])
+        self.assertEqual(1, len(self.host.progress_core.list('fixture-paper')))
 
     def test_continue_and_finish_record_exact_chunks_without_runtime(self):
         first = self.receipt()

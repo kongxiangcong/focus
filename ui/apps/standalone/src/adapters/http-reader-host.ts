@@ -191,6 +191,7 @@ export class HttpReaderHost implements ReaderHost {
   private readonly instanceId?: string;
   private readonly pendingBookmarks = new Map<string, ReadingViewBookmark>();
   private readonly bookmarkWrites = new Map<string, Promise<void>>();
+  private lastWindow?: ReadingWindow;
 
   constructor(options: HttpReaderHostOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
@@ -556,12 +557,16 @@ export class HttpReaderHost implements ReaderHost {
     input: ContinueReadingInput,
     signal?: AbortSignal,
   ): Promise<ReaderHostResult<ReadingWindow>> {
+    const base = this.lastWindow;
+    const readingBase = base?.revision !== undefined && base.source.sourceId === input.receipt?.sourceId &&
+      base.readingRevision === input.receipt?.readingRevision && (!input.sessionId || input.sessionId === base.sessionId)
+      ? base : undefined;
     return this.request("/reader/continue", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...input, requestId: input.requestId ?? createReaderId() }),
+      body: JSON.stringify({ ...input, requestId: input.requestId ?? createReaderId(), readingWindowRevision: readingBase?.revision }),
       signal,
-    });
+    }, readingBase);
   }
 
   finishReading(input: FinishReadingInput): Promise<ReaderHostResult<ReadingWindow>> {
@@ -753,6 +758,7 @@ export class HttpReaderHost implements ReaderHost {
         try {
           if (!current) throw new Error("Missing baseline");
           current = mergeText(current, JSON.parse((event as MessageEvent).data));
+          this.rememberWindow(current);
           listener({ ok: true, value: current });
         } catch {
           // A new connection always starts with a complete authoritative baseline.
@@ -768,7 +774,7 @@ export class HttpReaderHost implements ReaderHost {
     return () => { closed = true; stream.close(); };
   }
 
-  private async request(path: string, init: RequestInit): Promise<ReaderHostResult<ReadingWindow>> {
+  private async request(path: string, init: RequestInit, readingBase?: ReadingWindow): Promise<ReaderHostResult<ReadingWindow>> {
     try {
       const response = await this.fetch(`${this.baseUrl}${path}`, init);
       if (!response.ok) {
@@ -783,7 +789,26 @@ export class HttpReaderHost implements ReaderHost {
           },
         };
       }
-      return this.boundResult(await response.json());
+      const body = await response.json();
+      const update = body?.ok === true ? body.value?.readingUpdate : undefined;
+      if (update !== undefined && readingBase) {
+        const next = update?.window;
+        if (update?.baseRevision === readingBase.revision && isReadingWindow(next) &&
+          typeof readingBase.revision === 'number' && typeof next.revision === 'number' && next.revision > readingBase.revision &&
+          next.workspace?.instanceId === readingBase.workspace?.instanceId && next.sessionId === readingBase.sessionId &&
+          next.source.sourceId === readingBase.source.sourceId && next.readingVersion === readingBase.readingVersion &&
+          (next.readingOperation?.operation === 'start' || next.readingOperation?.operation === 'continue')) {
+          const value = {
+            ...readingBase, ...next,
+            articleOverview: next.articleOverview, readingUnavailable: next.readingUnavailable,
+            discussionReadingVersion: next.discussionReadingVersion, reviewChunk: undefined, progressOperation: undefined,
+            agent: readingBase.agent && { ...readingBase.agent, run: null },
+          };
+          this.rememberWindow(value);
+          return { ok: true, value };
+        }
+      }
+      return this.boundResult(body);
     } catch (error) {
       if (init.signal?.aborted) {
         return {
@@ -807,7 +832,13 @@ export class HttpReaderHost implements ReaderHost {
     if (this.instanceId && result.ok && result.value.workspace?.instanceId !== this.instanceId) {
       return { ok: false, error: { code: 'invalid-response', message: '工作区打开实例已改变，请重新载入。', retryable: false } };
     }
+    if (result.ok) this.rememberWindow(result.value);
     return result;
+  }
+
+  private rememberWindow(window: ReadingWindow) {
+    if (window.revision === undefined || (this.lastWindow?.revision ?? -1) > window.revision) return;
+    this.lastWindow = window;
   }
 
   private async ingestionRequest(path: string, init: RequestInit): Promise<ReaderHostResult<IngestionItem>> {

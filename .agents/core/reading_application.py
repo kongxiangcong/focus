@@ -268,40 +268,56 @@ class ReadingCore:
         """Return the prepared Plan and the canonical Markdown extent of each Chunk."""
         with _LOCK:
             run = self.status(source_id, reading_version=reading_version)
-            if not run or run['bundle'] != bundle:
-                return None
-            plan = run['selected_plan_id'] if run['selected_ready'] else run['plan_id'] if run['ready'] else None
-            if plan is None:
-                return None
-            root = self._root(source_id) / 'reading' / 'plans' / plan
-            chunks = []
-            for chunk in _read_chunk_records(root / 'chunks.jsonl'):
-                first, last = chunk['source_lines']
-                chunks.append({'chunkId': chunk['chunk_id'],
-                               'sourceOffsets': [source.starts[first - 1], source.starts[last] - 1]})
-            return {'planId': plan, 'chunks': chunks}
+            return self._note_plan(source_id, bundle, source, run)
+
+    def _note_plan(self, source_id, bundle, source, run):
+        if not run or run['bundle'] != bundle:
+            return None
+        plan = run['selected_plan_id'] if run['selected_ready'] else run['plan_id'] if run['ready'] else None
+        if plan is None:
+            return None
+        root = self._root(source_id) / 'reading' / 'plans' / plan
+        chunks = []
+        for chunk in _read_chunk_records(root / 'chunks.jsonl'):
+            first, last = chunk['source_lines']
+            chunks.append({'chunkId': chunk['chunk_id'],
+                           'sourceOffsets': [source.starts[first - 1], source.starts[last] - 1]})
+        return {'planId': plan, 'chunks': chunks}
+
+    def document_reading(self, source_id, document, source, *, reading_version):
+        """Project the plan and translation from the same preparation state."""
+        with _LOCK:
+            run = self.status(source_id, reading_version=reading_version)
+            return (
+                self._note_plan(source_id, document['bundleVersion'], source, run),
+                self._shared_translation(source_id, document, source, reading_version, lambda: run),
+            )
 
     def shared_translation(self, source_id, document, *, source=None, reading_version=None):
         with _LOCK:
             if reading_version is None:
                 reading_version = self._reading_version(source_id)
-            translation = self._source_translation(source_id, document['bundleVersion'], reading_version, source=source)
-            if self.source_language(source_id, reading_version=reading_version) == 'zh':
-                return {**translation.result('not_applicable'), 'chunks': []}
-            run = self.status(source_id, reading_version=reading_version)
-            if not run or run['bundle'] != document['bundleVersion']:
-                return {**translation.result('missing'), 'chunks': []}
-            plan = run['selected_plan_id'] if run['selected_ready'] else run['plan_id'] if run['ready'] else None
-            translation = self._source_translation(source_id, document['bundleVersion'], reading_version,
-                                                   source=source, plan_id=plan or run['plan_id'])
-            asset = translation.load()
-            if not plan:
-                provisional = asset and not any(run.get(key) for key in (
-                    'translation_commit', 'document_repairs', 'recovery_missing', 'segment_recovery', 'translation_recovery_required'))
-                return {**translation.result(run['status'], asset['segments'] if provisional else ()), 'chunks': []}
-            result = self._public_translation(asset) if asset else translation.result(
-                'ready', self._document_segments(source_id, plan, translation, keep_original=True))
-            return {**result, 'planId': plan, 'chunks': self._translation_chunks(source_id, plan, document, translation, asset)}
+            return self._shared_translation(source_id, document, source, reading_version,
+                                            lambda: self.status(source_id, reading_version=reading_version))
+
+    def _shared_translation(self, source_id, document, source, reading_version, preparation_status):
+        translation = self._source_translation(source_id, document['bundleVersion'], reading_version, source=source)
+        if self.source_language(source_id, reading_version=reading_version) == 'zh':
+            return {**translation.result('not_applicable'), 'chunks': []}
+        run = preparation_status()
+        if not run or run['bundle'] != document['bundleVersion']:
+            return {**translation.result('missing'), 'chunks': []}
+        plan = run['selected_plan_id'] if run['selected_ready'] else run['plan_id'] if run['ready'] else None
+        translation = self._source_translation(source_id, document['bundleVersion'], reading_version,
+                                               source=source, plan_id=plan or run['plan_id'])
+        asset = translation.load()
+        if not plan:
+            provisional = asset and not any(run.get(key) for key in (
+                'translation_commit', 'document_repairs', 'recovery_missing', 'segment_recovery', 'translation_recovery_required'))
+            return {**translation.result(run['status'], asset['segments'] if provisional else ()), 'chunks': []}
+        result = self._public_translation(asset) if asset else translation.result(
+            'ready', self._document_segments(source_id, plan, translation, keep_original=True))
+        return {**result, 'planId': plan, 'chunks': self._translation_chunks(source_id, plan, document, translation, asset)}
 
     def _translation_chunks(self, source_id, plan, document, translation, asset):
         root = self._root(source_id) / 'reading' / 'plans' / plan

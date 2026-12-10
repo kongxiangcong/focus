@@ -18,6 +18,31 @@ it("binds both new-tab source links to the active instance", () => {
   expect(new HttpReaderHost({ baseUrl: "" }).sourceContentUrl("A")).toBe("/library/sources/A/content");
 });
 
+it("merges a Continue update into its acknowledged window and retains workbench fields", async () => {
+  const workspace = { workspaceId: "workspace", instanceId: "instance", path: "/workspace" };
+  const baseline = { ...completedWindow, revision: 12, readingRevision: 3, sessionId: "session",
+    workspace, readingVersion: 1, workItems: [], clearableStatusTokens: ["finish-task"] };
+  const readingOperation = { operation: "continue", source_id: "fixture-paper", reading_revision: 4 };
+  const reading = { ...completedWindow, revision: 13, readingRevision: 4, sessionId: "session",
+    workspace, readingVersion: 1, readingOperation };
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, value: baseline })))
+    .mockImplementation(async () => new Response(JSON.stringify({
+      ok: true, value: { readingUpdate: { baseRevision: 12, window: reading } },
+    })));
+  const host = new HttpReaderHost({ baseUrl: "", fetch, instanceId: "instance" });
+  await host.getReadingWindow();
+  const input = { requestId: "advance-1", sessionId: "session", receipt: {
+    sourceId: "fixture-paper", planId: "plan-001", chunkId: "chunk-001", readingRevision: 3,
+  } };
+  expect(await host.continueReading(input)).toMatchObject({
+    ok: true, value: { revision: 13, readingOperation, clearableStatusTokens: ["finish-task"] },
+  });
+  expect(JSON.parse(fetch.mock.calls[1][1]?.body as string).readingWindowRevision).toBe(12);
+  expect(await host.continueReading(input)).toMatchObject({ ok: false, error: { code: "invalid-response" } });
+  expect(JSON.parse(fetch.mock.calls[2][1]?.body as string).readingWindowRevision).toBeUndefined();
+});
+
 it('clears status notifications through the bound Host and decodes inbox dismissal', async () => {
   const boundWindow = { ...completedWindow, workspace: { workspaceId: 'workspace', instanceId: 'instance', path: '/workspace' } };
   const fetch = vi.fn<typeof globalThis.fetch>()

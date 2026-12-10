@@ -12,6 +12,7 @@ from collections import deque
 from datetime import datetime, timezone
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 
 from .backends import DEFAULT_BACKEND, BackendError
@@ -215,10 +216,11 @@ class HostService:
     def changed(self):
         if self.state['displayReading']:
             current = self._safe_state()
-            selected = json.loads((self.workspace / 'state.json').read_text(encoding="utf-8")).get('sources', {}).get(current.get('source_id'), {}) if (self.workspace / 'state.json').is_file() else {}
+            state = _read_document(self.workspace / 'state.json', {})
+            selected = state.get('sources', {}).get(current.get('source_id'), {})
             if current.get('chunk_id') and has_started_reading(selected):
                 receipt = {'sourceId': current['source_id'], 'planId': current['plan_id'], 'chunkId': current['chunk_id']}
-                marker = [receipt, self.core.window().get('readingRevision'), self.state['sessionId']]
+                marker = [receipt, int(state.get('reading_revision', 0)), self.state['sessionId']]
                 if self.state.get('readingMarker') != marker:
                     self._append_reading(receipt)
                     self.state['readingMarker'] = marker
@@ -278,8 +280,7 @@ class HostService:
         self._disk_memo[key] = (stamp, copy.deepcopy(value))
         return value
 
-    @reuse_bundle_reads()
-    def _project_snapshot(self, *, status_notifications=None):
+    def _project_reading_window(self, preparation_status):
         window = self.core.window()
         discussion_source = self.state.get('discussionSourceId')
         if discussion_source and discussion_source != window['source']['sourceId']:
@@ -295,7 +296,6 @@ class HostService:
         window['sessionId'] = self.state['sessionId']
         window['workspace'] = {**self.lease.manifest, 'instanceId': self.lease.instance_id,
                                'path': str(self.workspace)}
-        window['configuration'] = self.configuration_status()
         window['sessionFresh'] = not self.state['displayReading']
         window['navigationCurrent'] = window['current']
         state_path = self.workspace / 'state.json'
@@ -314,7 +314,8 @@ class HostService:
                 bool(self.reading_workers.get(note_source) and self.reading_workers[note_source].is_alive()),
             )
             window['articleOverview'] = self._memo_disk(
-                ('article_overview', note_source), overview_stamp, lambda: self.article_overview(note_source)
+                ('article_overview', note_source), overview_stamp,
+                lambda: self.article_overview(note_source, preparation_status=preparation_status)
             )
             overview = window['articleOverview']
             if overview['status'] == 'ready':
@@ -399,6 +400,14 @@ class HostService:
         for key in ('noteFeedback', 'noteOperation', 'highlightOperation'):
             operation = self.state.get(key)
             window[key] = operation if operation and (operation.get('sourceId'), operation.get('readingVersion', 1)) == (note_source, version) else None
+        return window, selected_state, state_stamp
+
+    @reuse_bundle_reads()
+    def _project_snapshot(self, *, status_notifications=None):
+        # The overview fallback and task list share one readiness check per projection.
+        preparation_status = cache(self.reading_app.status)
+        window, selected_state, state_stamp = self._project_reading_window(preparation_status)
+        window['configuration'] = self.configuration_status()
         sources_overview = SourceLibrary(self.workspace).overview()
         window['blog'] = self._blog_summary(overview=sources_overview)
         preparations = {}
@@ -415,7 +424,7 @@ class HostService:
                 bool(self.reading_workers.get(source_id) and self.reading_workers[source_id].is_alive()),
             )
             preparation = self._memo_disk(
-                ('preparation', source_id), prep_stamp, lambda sid=source_id: self.reading_app.status(sid)
+                ('preparation', source_id), prep_stamp, lambda sid=source_id: preparation_status(sid)
             )
             if preparation:
                 preparations[source_id] = {key: preparation.get(key) for key in
@@ -723,23 +732,28 @@ class HostService:
             self.source_clear.recover()
             version = self.reading_app.core._reading_version(source_id)
             document = SourceReading(self.workspace).document(source_id, reading_version=version)
-            bundle = _source_bundle_at_version(self.workspace / 'sources' / source_id, document['bundleVersion'])
-            from core.source_provenance import SOURCE_ORIGINALS
-            source = SourceBlocks(bundle, document['markdown'])
-            document['blocks'] = [
-                {'blockId': block['block_id'], 'offsets': block['offsets'],
-                 'sourceLines': source.line_span(*block['offsets']),
-                 **({'pageNumber': block['page']} if 'page' in block else {})}
-                for block in source.blocks]
-            if source.sections is not None:
-                document['sections'] = source.sections
-            document['language'] = self.reading_app.core.source_language(source_id, reading_version=version)
-            document['readingPlan'] = self.reading_app.core.note_plan(source_id, document['bundleVersion'], source, reading_version=version)
-            if (bundle / SOURCE_ORIGINALS['paper_pdf']).is_file():
-                document['pdf'] = source.pdf
-            document['translation'] = self.reading_app.core.shared_translation(source_id, document, source=source, reading_version=version)
-            document['readingVersion'] = version
-            document['bookmark'] = self.reading_versions.bookmark(source_id, document['readingVersion'])
+            with reuse_bundle_reads():
+                bundle = _source_bundle_at_version(self.workspace / 'sources' / source_id, document['bundleVersion'])
+                from core.source_provenance import SOURCE_ORIGINALS
+                source = SourceBlocks(bundle, document['markdown'])
+                document['blocks'] = [
+                    {'blockId': block['block_id'], 'offsets': block['offsets'],
+                     'sourceLines': source.line_span(*block['offsets']),
+                     **({'pageNumber': block['page']} if 'page' in block else {})}
+                    for block in source.blocks]
+                if source.sections is not None:
+                    document['sections'] = source.sections
+                document['language'] = self.reading_app.core.source_language(source_id, reading_version=version)
+                if (bundle / SOURCE_ORIGINALS['paper_pdf']).is_file():
+                    document['pdf'] = source.pdf
+                document['readingPlan'], document['translation'] = self.reading_app.core.document_reading(
+                    source_id, document, source, reading_version=version)
+                document['readingVersion'] = version
+                document['bookmark'] = self.reading_versions.bookmark(source_id, document['readingVersion'])
+            # Check the live identity again after dropping the projection's Bundle cache.
+            if (self.reading_app.core._reading_version(source_id) != version
+                    or self.source_notes.bundle_version(source_id, version) != document['bundleVersion']):
+                raise WorkspaceError('source_bundle_changed', '原文版本已改变，请重新打开。')
             return document
 
     def complete_source(self, source_id, payload):
@@ -812,7 +826,7 @@ class HostService:
             self._publish_snapshot_locked()
             return {**result, 'status': 'running', 'error': None}
 
-    def article_overview(self, source_id):
+    def article_overview(self, source_id, *, preparation_status=None):
         overview = ArticleOverview(self.workspace, self.reading_app).status(source_id)
         worker = self.reading_workers.get(source_id)
         if worker and worker.is_alive() and overview['status'] != 'ready':
@@ -820,7 +834,7 @@ class HostService:
         if overview['status'] == 'running':
             return {**overview, 'status': 'interrupted', 'error': '准备已中断，请重试。'}
         if overview['status'] == 'missing':
-            preparation = self.reading_app.status(source_id)
+            preparation = (preparation_status or self.reading_app.status)(source_id)
             if preparation and preparation['status'] in ('failed', 'cancelled', 'interrupted'):
                 return {**overview, 'status': preparation['status'], 'error': preparation.get('error')}
         return overview
@@ -1712,6 +1726,8 @@ class HostService:
             self._library_idle()
             if payload.get('pendingNotes'):
                 raise ValueError('Continue 不保存旧 Chunk Notes；请使用 Source Notes。')
+            base_revision = payload.get('readingWindowRevision')
+            use_reading_update = type(base_revision) is int and base_revision == self.generation
             receipt = payload.get('receipt') or {}
             newly_committed = self.reading_request_result(payload.get('requestId')) is None
             selected = json.loads((self.workspace / 'state.json').read_text(encoding="utf-8"))['sources'].get(receipt.get('sourceId'), {})
@@ -1736,9 +1752,15 @@ class HostService:
             if result['operation'] == 'browse':
                 self._append_reading({'sourceId': result['source_id'], 'planId': result['plan_id'], 'chunkId': result['chunk_id']})
                 self.changed()
-            window = {**self.snapshot(), 'readingOperation': result}
-            if result['operation'] == 'browse':
-                window['reviewChunk'] = self.core.reference({'sourceId': result['source_id'], 'planId': result['plan_id'], 'chunkId': result['chunk_id']})
+            if use_reading_update and newly_committed and result['operation'] != 'browse':
+                reading, _, _ = self._project_reading_window(self.reading_app.status)
+                window = {'readingUpdate': {'baseRevision': base_revision, 'window': {
+                    **reading, 'readingOperation': result,
+                }}}
+            else:
+                window = {**self.snapshot(), 'readingOperation': result}
+                if result['operation'] == 'browse':
+                    window['reviewChunk'] = self.core.reference({'sourceId': result['source_id'], 'planId': result['plan_id'], 'chunkId': result['chunk_id']})
             if newly_committed and result.get('progress_id'):
                 self._start_progress(result['progress_id'])
             return window
