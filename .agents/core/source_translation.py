@@ -2,7 +2,7 @@
 from bisect import bisect_right
 
 from .reading_workspace import WorkspaceError, _read_document, _write_document
-from .source_blocks import SourceBlocks
+from .source_blocks import projected_blocks
 from .source_markdown import (
     MATH_RE, image_targets, normalize_translation_spacing, protected_source_ranges, source_headings, source_lines,
     translation_text_bounds, trim_translation, verbatim_ranges,
@@ -123,7 +123,7 @@ class TranslationIssue(WorkspaceError):
 class SourceTranslation:
     def __init__(self, root, bundle, source_id, bundle_version, reading_version, *, source=None, path=None):
         self.bundle = bundle
-        self.source = source if source is not None else SourceBlocks(bundle)
+        self.source = source if source is not None else projected_blocks(bundle)
         self.source_id = source_id
         self.bundle_version = bundle_version
         self.reading_version = reading_version

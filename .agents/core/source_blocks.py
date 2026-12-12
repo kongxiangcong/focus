@@ -1,9 +1,25 @@
 """Canonical Markdown lines and block bounds shared by the source tools."""
+from functools import lru_cache
+
 from .pdf_layout import layout
 from .source_ir_document import load_source_ir, project_source_blocks, project_source_sections
 from .source_markdown import MarkdownBlocks, has_readable_text, source_lines
-from .source_provenance import SOURCE_ORIGINALS
+from .source_provenance import SOURCE_ORIGINALS, cached_bundle_read
 from .workspace_errors import WorkspaceError
+
+
+@cached_bundle_read
+def _projection_parser():
+    # The outer context drops the parser after this operation. Bound the
+    # working set even when a library overview visits hundreds of sources.
+    return lru_cache(maxsize=2)(SourceBlocks)
+
+
+def projected_blocks(bundle, markdown=None):
+    """Read-only geometry for windows, references and translation checks."""
+    if markdown is None:
+        markdown = (bundle / 'content.md').read_text(encoding='utf-8', errors='replace')
+    return _projection_parser()(bundle, markdown)
 
 
 class SourceBlocks(MarkdownBlocks):

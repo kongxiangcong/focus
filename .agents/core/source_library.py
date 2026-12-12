@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import filecmp
+import os
 import re
 import shutil
 import unicodedata
 import urllib.parse
 import uuid
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from .source_provenance import SOURCE_ORIGINALS
+from .source_provenance import SOURCE_ORIGINALS, reuse_bundle_reads
 from .reading_workspace import (
     WorkspaceError,
     _read_document,
@@ -78,6 +80,13 @@ def deletion_cleanup_target(workspace: Path, source_id: str, relative: str) -> P
             or target.resolve() != target.absolute()):
         raise WorkspaceError('deletion_path_invalid', 'Deletion receipt exceeds its Source scope')
     return target
+
+
+class LibraryOverviewIndex:
+    """One disposable generation of presentation rows per Host."""
+
+    def __init__(self):
+        self.rows = {}
 
 
 class SourceLibrary:
@@ -423,11 +432,37 @@ class SourceLibrary:
 
     def _safe_root(self, source_id: str) -> Path:
         self.get(source_id)
+        return self._scan_source(source_id)
+
+    def _scan_source(self, source_id: str, *, stamp=None) -> Path:
+        """Check the tree after get() or sources() validated the Source metadata."""
         root = self.workspace / 'sources' / source_id
-        if root.is_symlink() or root.resolve().parent != (self.workspace / 'sources').resolve() or not root.resolve().is_relative_to(self.workspace):
+        resolved = root.resolve()
+        if root.is_symlink() or resolved.parent != (self.workspace / 'sources').resolve() or not resolved.is_relative_to(self.workspace):
             raise WorkspaceError('source_invalid', 'Source directory escapes the Workspace')
-        if any(p.is_symlink() for p in root.rglob('*')):
-            raise WorkspaceError('source_invalid', 'Source contains symbolic links')
+        # Keep the complete link check, using directory entry metadata instead
+        # of a second stat for every image, backup and reading record.
+        pending = [(root, False)]
+        while pending:
+            directory, tracked = pending.pop()
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.is_symlink() or (hasattr(entry, 'is_junction') and entry.is_junction()):
+                        raise WorkspaceError('source_invalid', 'Source contains symbolic links')
+                    # Scan every path for links, but derivative caches and blog
+                    # outputs are not inputs to the reading overview.
+                    relevant = stamp is not None and (tracked or (
+                        directory == root and entry.name.casefold() in ('source.yaml', 'parser-bundle', 'reading')))
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append((entry.path, relevant))
+                        # Track directory membership, not timestamp noise from
+                        # transient SQLite journals created between scans.
+                        if relevant:
+                            stamp[entry.path] = None
+                    elif relevant:
+                        stat = entry.stat(follow_symlinks=False)
+                        stamp[entry.path] = (stat.st_mode, stat.st_dev, stat.st_ino, stat.st_size,
+                                             stat.st_mtime_ns, stat.st_ctime_ns)
         return root
 
     def topics(self) -> list[dict[str, Any]]:
@@ -437,22 +472,34 @@ class SourceLibrary:
             result.append({'topicId': topic['topic_id'], 'title': topic['title'], 'sourceIds': topic['sources']})
         return result
 
-    def overview(self) -> list[dict[str, Any]]:
+    @reuse_bundle_reads()
+    def overview(self, *, index: LibraryOverviewIndex | None = None) -> list[dict[str, Any]]:
         from .reading_workspace import WorkspaceCore, _read_chunk_records, _read_reading_record
         if any((self.workspace / 'papers').glob('*/parser-bundle')):
             raise WorkspaceError('legacy_workspace_layout', '旧 papers/ 目录需要先迁移到 sources/；未自动移动或复制资产。')
-        state = _read_document(self.workspace / 'state.json', {'sources': {}})
+        state_path = self.workspace / 'state.json'
+        state = _read_document(state_path, {'sources': {}})
         topics = self.topics()
+        previous = index.rows if index is not None else {}
+        updated = {}
         result = []
         for source in self.sources():
             sid = source['source_id']
-            root = self._safe_root(sid)
+            stamp = {} if index is not None else None
+            root = self._scan_source(sid, stamp=stamp)
+            selected = state.get('sources', {}).get(sid, {})
+            topic_ids = tuple(t['topicId'] for t in topics if sid in t['sourceIds'])
+            key = (root, source, topic_ids, selected, state.get('reading_versions', {}).get(sid), stamp)
+            cached = previous.get(sid)
+            if cached is not None and cached[0] == key:
+                updated[sid] = cached
+                result.append(deepcopy(cached[1]))
+                continue
             error = None
             try:
                 _validate_parser_bundle(root / 'parser-bundle')
             except WorkspaceError as exc:
                 error = str(exc)
-            selected = state.get('sources', {}).get(sid, {})
             plan, cursor = selected.get('current_plan_id'), selected.get('current_chunk_id')
             total = completed = 0
             reading_status = 'unplanned'
@@ -481,7 +528,16 @@ class SourceLibrary:
                            'parseStatus': 'invalid' if error else 'ready', 'error': error,
                            'progress': {'completed': completed, 'total': total, 'planId': plan, 'chunkId': cursor},
                            'preparation': (WorkspaceCore(self.workspace).preparation_status(source_id=sid) if not error else None),
-                           'noteCount': notes, 'topicIds': [t['topicId'] for t in topics if sid in t['sourceIds']]})
+                           'noteCount': notes, 'topicIds': list(topic_ids)})
+            if index is not None and not error:
+                # Avoid retaining results across a concurrent edit or transient read failure.
+                verified = {}
+                self._scan_source(sid, stamp=verified)
+                if stamp == verified:
+                    updated[sid] = (key, deepcopy(result[-1]))
+        # Replace, never mutate, the generation shared with other snapshot readers.
+        if index is not None and state == _read_document(state_path, {'sources': {}}):
+            index.rows = updated
         return result
 
     def describe(self, source_id: str, *, uploader: str | None = None,

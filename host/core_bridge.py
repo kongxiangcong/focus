@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / '.agents'))
 from core.reading_workspace import (WorkspaceCore, WorkspaceError, validate_source_id, _identifier,
                                     _read_chunk_records, _source_bundle_at_version)
-from core.source_library import SourceLibrary
+from core.source_library import LibraryOverviewIndex, SourceLibrary
 from core.source_provenance import SOURCE_ORIGINALS, bundle_fingerprint
 from core.source_notes import SourceNotes
 from core.discussion_application import DiscussionApplication

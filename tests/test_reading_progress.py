@@ -59,9 +59,11 @@ class ReadingProgressTests(unittest.TestCase):
 
     def test_source_document_checks_preparation_once_and_rechecks_bundle(self):
         core = self.host.reading_app.core
-        with patch.object(core, 'status', wraps=core.status) as status:
+        with patch.object(core, 'status', wraps=core.status) as status, patch.object(
+                core, '_plan_status', wraps=core._plan_status) as plan_status:
             document = self.host.source_document('fixture-paper')
         self.assertEqual(1, status.call_count)
+        self.assertEqual(1, plan_status.call_count)
         self.assertEqual(document['readingPlan']['planId'], document['translation']['planId'])
         self.assertEqual(3, len(document['translation']['chunks']))
 

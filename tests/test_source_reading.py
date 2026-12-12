@@ -27,6 +27,18 @@ class SourceReadingTests(unittest.TestCase):
     def scope(self):
         return {**self.host.discussion_app.bind(source_id=self.source, request_id='evidence-test-request', content='解释方法'), 'discussionId': 'test-discussion'}
 
+    def test_projected_blocks_are_bound_to_the_text_and_read_scope(self):
+        from core.source_blocks import projected_blocks
+        from core.source_provenance import reuse_bundle_reads
+
+        bundle = self.workspace / 'sources' / self.source / 'parser-bundle'
+        with reuse_bundle_reads():
+            original = projected_blocks(bundle)
+            with reuse_bundle_reads():
+                self.assertIs(original, projected_blocks(bundle, original.markdown))
+            self.assertIsNot(original, projected_blocks(bundle, original.markdown + 'Extra line.'))
+        self.assertIsNot(original, projected_blocks(bundle))
+
     def test_tool_search_and_range_keep_headers_separate_from_canonical_markdown(self):
         content = self.workspace / 'sources' / self.source / 'parser-bundle' / 'content.md'
         original = '# Result\r\n\r\n**Result** 😀 [detail](https://example.org).\r\n\r\nFinal detail.\r\n\r\n![Architecture](images/image-001.png)\r\n'

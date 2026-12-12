@@ -221,7 +221,8 @@ def _validate_parser_bundle(bundle: Path) -> dict[str, Any]:
     originals = set(SOURCE_ORIGINALS.values())
     if any((bundle / name).exists() for name in originals - {original_name}):
         errors.append("Parser Bundle must contain exactly one source representation")
-    if not content.is_file() or not content.read_text(encoding="utf-8", errors="replace").strip():
+    markdown_text = content.read_text(encoding="utf-8", errors="replace") if content.is_file() else None
+    if not markdown_text or not markdown_text.strip():
         errors.append("content.md is missing or empty")
     # Images are optional: a source without figures may carry no `images/` directory
     # at all. Referenced local images are still validated against what is on disk.
@@ -255,9 +256,9 @@ def _validate_parser_bundle(bundle: Path) -> dict[str, Any]:
     warnings = validation.get("warnings", [])
     if not isinstance(warnings, list) or len(warnings) > 20 or any(not isinstance(item, str) for item in warnings):
         errors.append("structural validation warnings are invalid")
-    if content.is_file():
-        linked: list[Path] = []
-        markdown_text = content.read_text(encoding="utf-8", errors="replace")
+    if markdown_text is not None:
+        linked: dict[Path, None] = {}
+        resolved_bundle = bundle.resolve()
         local_html = source_kind == "article_html" and metadata.get("model_version") == "local-html-v1"
         if local_html and re.search(r"<\s*(?:img|iframe|script|svg)\b", markdown_text, re.I):
             errors.append("local HTML content contains unnormalized media")
@@ -270,13 +271,12 @@ def _validate_parser_bundle(bundle: Path) -> dict[str, Any]:
                 continue
             relative = PurePosixPath(urllib.parse.unquote(parsed.path).replace("\\", "/"))
             candidate = (bundle / Path(*relative.parts)).resolve()
-            if not candidate.is_relative_to(bundle.resolve()) or not candidate.is_file():
+            if not candidate.is_relative_to(resolved_bundle) or not candidate.is_file():
                 errors.append("referenced local images do not resolve")
                 break
-            if candidate not in linked:
-                linked.append(candidate)
-        actual = sorted(path.resolve() for path in images.glob("*") if path.is_file()) if images.is_dir() else []
-        if set(linked) != set(actual):
+            linked[candidate] = None
+        actual = {path.resolve() for path in images.glob("*") if path.is_file()} if images.is_dir() else set()
+        if linked.keys() != actual:
             errors.append("referenced local images do not resolve")
         if local_html and metadata.get("image_count") != len(linked):
             errors.append("HTML image count does not match referenced images")
@@ -545,7 +545,7 @@ def _chunk_presentation(
     total: int,
     source: SourceBlocks | None = None,
 ) -> dict[str, Any]:
-    from .source_blocks import SourceBlocks
+    from .source_blocks import projected_blocks
 
     chunk_id = chunk.get("chunk_id")
     source_range = chunk.get("source_lines")
@@ -564,7 +564,7 @@ def _chunk_presentation(
     ):
         raise WorkspaceError("reading_chunk_invalid", f"Reading Chunk is invalid: {chunk_id}")
     if source is None:
-        source = SourceBlocks(bundle)
+        source = projected_blocks(bundle)
     content_lines = source.lines
     start, end = source_range
     if start < 1 or end < start or end > len(content_lines):
@@ -1065,7 +1065,7 @@ class WorkspaceCore:
     def reading_window(self) -> dict[str, Any]:
         """Read the authoritative window without advancing or loading Notes."""
         from .source_library import SourceLibrary
-        from .source_blocks import SourceBlocks
+        from .source_blocks import projected_blocks
         from .reading_versions import version_bundle
 
         state = self.get_reading_state()
@@ -1076,7 +1076,7 @@ class WorkspaceCore:
         metadata = _validate_parser_bundle(bundle)
         root = source_root / "reading" / "plans" / plan_id
         chunks = _read_chunk_records(root / "chunks.jsonl")
-        source = SourceBlocks(bundle)
+        source = projected_blocks(bundle)
         document, asset = self._plan_translation(cursor_state, source_root, source_id, plan_id, bundle,
                                                  bundle_version, source=source)
         history = []
