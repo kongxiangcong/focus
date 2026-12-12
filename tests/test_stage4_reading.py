@@ -6,6 +6,7 @@ import shutil
 import threading
 import unittest
 import uuid
+from unittest.mock import Mock
 
 import reading_fixture
 from workspace_fixture import HostService
@@ -16,6 +17,18 @@ from core.source_notes import SourceNotes
 
 
 class SourceHeadingTests(unittest.TestCase):
+    def test_joint_generation_requires_one_short_codex_range(self):
+        from host.reading_runtime import AgentReadingRuntime
+        runtime = AgentReadingRuntime(None, lambda: {'adapter': 'codex'})
+        runtime._candidate = Mock(return_value={'context': {}})
+        part = {'source_text': 'text', 'source_lines': [1, 1]}
+        for ranges in ([part, part], [{**part, 'source_text': 'a' * 6001}]):
+            self.assertIsNone(runtime.context_and_plan(source_id='paper', ranges=ranges))
+        runtime._candidate.assert_not_called()
+        runtime.context_and_plan(source_id='paper', ranges=[part])
+        runtime._candidate.assert_called_once()
+        self.assertIn('context, chunks', runtime._candidate.call_args.args[0])
+
     def test_code_comments_do_not_change_source_section_paths(self):
         for opening, closing in [('```python', '```'), ('~~~~python', '~~~~')]:
             with self.subTest(opening=opening):
@@ -130,6 +143,37 @@ class Stage4PreparationTests(unittest.TestCase):
     def tearDown(self):
         self.host.close()
         self.fixture.tearDown()
+
+    def _prepare_joint(self, *, bad_context=False, bad_plan=False):
+        path = self.workspace / 'sources/fixture-paper/reading/plans/plan-001/chunks.jsonl'
+        chunks = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+        draft = with_structure({'chunks': [{k: c[k] for k in ('section_path', 'source_lines', 'images')}
+                                          for c in chunks], 'glossary': []})
+        context = {} if bad_context else ReadingRuntimeDouble().context()
+        self.runtime.context_and_plan = Mock(return_value={
+            'context': context, **({'chunks': []} if bad_plan else draft)})
+        self.runtime.plan = Mock(return_value=draft)
+        self.host.prepare_reading('fixture-paper', request_id=uuid.uuid4().hex, rebuild=True)
+        self.host.reading_workers['fixture-paper'].join(5)
+        self.assertTrue(self.host.snapshot()['preparations']['fixture-paper']['ready'])
+        self.runtime.context_and_plan.assert_called_once()
+        self.assertIn('check', self.runtime.calls)
+
+    def test_joint_preparation_keeps_validation_and_skips_separate_calls(self):
+        self._prepare_joint()
+        self.assertNotIn('context', self.runtime.calls)
+        self.runtime.plan.assert_not_called()
+
+    def test_invalid_joint_context_falls_back_to_independent_passes(self):
+        self._prepare_joint(bad_context=True)
+        self.assertIn('context', self.runtime.calls)
+        self.runtime.plan.assert_called_once()
+
+    def test_invalid_joint_plan_reuses_valid_context_with_feedback(self):
+        self._prepare_joint(bad_plan=True)
+        self.assertNotIn('context', self.runtime.calls)
+        self.runtime.plan.assert_called_once()
+        self.assertIn('plan_feedback', self.runtime.plan.call_args.kwargs['context'])
 
     def test_preparation_only_notifies_then_manual_open_starts_reading(self):
         before = json.loads((self.workspace / "state.json").read_text(encoding="utf-8"))

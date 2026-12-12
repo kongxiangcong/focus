@@ -24,6 +24,46 @@ class LibraryHostTests(unittest.TestCase):
         self.assertEqual('ready', sources[0]['parseStatus'])
         self.assertEqual(state, (self.workspace / 'state.json').read_bytes())
 
+    def test_library_rechecks_bundle_after_each_projection(self):
+        from core.reading_workspace import _validate_parser_bundle
+        from core.source_provenance import reuse_bundle_reads
+        bundle = self.workspace / 'sources/fixture-paper/parser-bundle'
+        self.assertEqual('ready', self.host.library_sources()[0]['parseStatus'])
+        content = bundle / 'content.md'
+        saved = content.read_bytes()
+        with reuse_bundle_reads():
+            _validate_parser_bundle(bundle)
+            content.write_bytes(b'')
+            self.assertEqual('invalid', self.host.library_sources()[0]['parseStatus'])
+        content.write_bytes(saved)
+        self.assertEqual('ready', self.host.library_sources()[0]['parseStatus'])
+
+    def test_index_rechecks_version_selection_and_external_record_edits(self):
+        from core.reading_workspace import WorkspaceCore
+        state = self.workspace / 'state.json'
+        saved = state.read_bytes()
+        data = json.loads(saved)
+        original = self.host.library_sources()
+        data.setdefault('reading_versions', {})['fixture-paper'] = {'1': {'bundle_version': '0' * 64}}
+        state.write_text(json.dumps(data))
+        with self.assertRaises(WorkspaceError):
+            self.host.library_sources()
+        state.write_bytes(saved)
+        self.assertEqual(original, self.host.library_sources())
+        records = self.workspace / 'sources/fixture-paper/reading/plans/plan-001/records'
+        record = records / 'chunk-001.json'
+        before = record.read_bytes() if record.exists() else None
+        record.write_text('broken')
+        with self.assertRaises(WorkspaceError):
+            self.host.library_sources()
+        if before is None:
+            record.unlink()
+        else:
+            record.write_bytes(before)
+        self.assertEqual(original, self.host.library_sources())
+        with patch.object(WorkspaceCore, 'preparation_status', side_effect=AssertionError('unexpected refresh')):
+            self.assertEqual(original, self.host.library_sources())
+
     def test_independent_source_completion_does_not_count_with_or_without_a_current_plan(self):
         source_id = 'fixture-paper'
         self.prepare_all()

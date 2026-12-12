@@ -374,6 +374,7 @@ def _normalize(source: Path, archive: Path, output: Path, batch_id: str, model: 
 def _poll(batch_id: str, token: str, deadline: float, interval: float, on_progress=None) -> dict[str, Any]:
     url = f"{BASE_URL}/api/v4/extract-results/batch/{batch_id}"
     while True:
+        started = time.monotonic()
         result = _json_request("GET", url, token=token)
         entries = result.get("data", {}).get("extract_result", [])
         if not isinstance(entries, list) or not entries:
@@ -392,9 +393,15 @@ def _poll(batch_id: str, token: str, deadline: float, interval: float, on_progre
             )
         if state not in PENDING_STATES:
             raise ParserError(f"MinerU returned unknown task state: {state}", recoverable=False)
+        now = time.monotonic()
+        if now >= deadline:
+            raise ParserError(f"Polling timed out; resume with batch_id {batch_id}")
+        # Count network and checkpoint time towards the poll period.
+        # A slow response must not cause a burst of catch-up requests.
+        delay = max(interval / 2, interval - (now - started))
+        time.sleep(min(delay, deadline - now))
         if time.monotonic() >= deadline:
             raise ParserError(f"Polling timed out; resume with batch_id {batch_id}")
-        time.sleep(interval)
 
 
 def _complete(source: Path, output: Path, batch_id: str, model: str, language: str, timeout: float, interval: float, on_progress=None) -> None:

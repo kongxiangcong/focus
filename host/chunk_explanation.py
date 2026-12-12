@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 PROMPTS = Path(__file__).with_name('prompts')
-CATALOG_SPEC = json.loads((PROMPTS / 'chunk_explanation_catalog.json').read_text())
+CATALOG_SPEC = json.loads((PROMPTS / 'chunk_explanation_catalog.json').read_text(encoding='utf-8'))
 MAX_BLOCK_BYTES = 16 * 1024
 
 
@@ -17,7 +17,7 @@ def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
-INSTRUCTIONS = (PROMPTS / 'chunk_explanation.md').read_text() + '\n组件目录：\n' + canonical(CATALOG_SPEC)
+INSTRUCTIONS = (PROMPTS / 'chunk_explanation.md').read_text(encoding='utf-8') + '\n组件目录：\n' + canonical(CATALOG_SPEC)
 PROMPT_VERSION = digest(INSTRUCTIONS)[:16]
 
 
@@ -61,6 +61,10 @@ def _units(lines, first, last, prefix, role):
                     if (tail.startswith(marker) if fence else tail.endswith(marker)):
                         break
             kind = 'code_block' if fence else 'math'
+        elif re.match(r'<table\b', line, re.I):
+            while i < last and '</table>' not in lines[i-1].lower():
+                i += 1
+            kind = 'table_whole'
         elif table_start(start):
             while i <= last and '|' in lines[i-1]:
                 i += 1
@@ -73,9 +77,13 @@ def _units(lines, first, last, prefix, role):
         else:
             kind = 'prose'
             while (i <= last and (tail := lines[i-1].strip()) and not table_start(i)
-                   and not tail.startswith(('#', '```', '~~~', '$$'))):
+                   and not tail.lower().startswith(('<table', '#', '```', '~~~', '$$'))):
                 i += 1
         add(start, i-1, kind)
+        if kind == 'prose' and i - start > 1:
+            for row in range(start, i):
+                if lines[row-1].strip().startswith('!['):
+                    add(row, row, kind)
     return index
 
 
@@ -142,6 +150,19 @@ def validate_block(block, evidence_index, seen_ids):
         return False
     if kind == 'matrix' and any(len(row['cells']) != len(block['subjects']) for row in block['rows']):
         return False
+    if kind in ('sourceTable', 'sourceFigure'):
+        quote = evidence_index[block['evidence'][0]]['quote'].strip()
+        if kind == 'sourceTable' and re.search(r'!\[|<(?:img|svg|iframe|script)\b', quote, re.I):
+            return False
+        if kind == 'sourceTable' and not (re.fullmatch(r'<table\b[^>]*>.*</table>', quote, re.I | re.S)
+                                          or re.fullmatch(r'\|[^\n]+\|[ \t]*\r?\n[| :\t-]+\|(?:[ \t]*\r?\n[ \t]*\|[^\n]+\|)+', quote)):
+            return False
+        if kind == 'sourceFigure' and '..' in quote:
+            return False
+        if kind == 'sourceFigure' and not re.fullmatch(r'!\[[^\]]*\]\((?:\./)?images/[\w. /-]+\)', quote):
+            return False
+    if kind == 'formula' and any(re.search(r'[\r\n$]', part) for part in [block['latex'], *(t['symbol'] for t in block['terms'])]):
+        return False
     seen_ids.add(block['id'])
     return True
 
@@ -192,7 +213,7 @@ def cache_path(workspace, scope):
 
 def cached_record(path, pack, question=None):
     try:
-        record = json.loads(path.read_text())
+        record = json.loads(path.read_text(encoding='utf-8'))
         seen = set()
         if (isinstance(record, dict) and record.get('schemaVersion') == 2 and record.get('scope') == pack['scope']
                 and record.get('contextPackHash') == pack['contextPackHash'] and record.get('promptVersion') == PROMPT_VERSION
@@ -203,3 +224,45 @@ def cached_record(path, pack, question=None):
     except (OSError, KeyError, ValueError, RecursionError):
         pass
     return None
+
+
+# Discussion illustrations use the same vocabulary, but only citations issued
+# for this turn may bind them. No generated Markdown, URLs or measured axes.
+DISCUSSION_KINDS = ('matrix', 'decision', 'timeline', 'formula', 'sourceTable', 'sourceFigure', 'layers')
+ILLUSTRATE = dict(name='focus_illustrate',
+    description='Compose one static explanation after citing supporting passages. Use the returned markers in the following answer paragraph.',
+    inputSchema=dict(type='object', required=['block'], additionalProperties=False,
+                     properties={'block': {'anyOf': [CATALOG_SPEC[k] for k in DISCUSSION_KINDS]}}))
+
+
+def register_illustration(discussion, candidate):
+    block = candidate.get('block') if isinstance(candidate, dict) else None
+    pending = discussion.setdefault('illustrations', [])
+    refs = {k: dict(quote=r['quote']['exact']) for k, r in discussion.get('evidence', {}).items()
+            if r['relation'] == 'supports' and r['sourceId'] == discussion['sourceId']
+            and r['bundleVersion'] == discussion['bundle']}
+    if (len(pending) >= 4 or not isinstance(block, dict) or block.get('type') not in DISCUSSION_KINDS
+            or not validate_block(block, refs, {entry['block']['id'] for entry in pending})):
+        raise ValueError('Invalid illustration or missing supporting citation. Keep the answer readable in plain text.')
+
+    def citations(value):
+        if isinstance(value, list):
+            for child in value:
+                yield from citations(child)
+        elif isinstance(value, dict):
+            yield from value.get('evidence', [])
+            for child in value.values():
+                yield from citations(child)
+
+    ids = list(dict.fromkeys(citations(block)))
+    pending.append(dict(block=block, ids=ids))
+    return dict(markers=[discussion['evidence'][key]['marker'] for key in ids])
+
+
+def attach_illustrations(message, discussion):
+    message.pop('illustrations', None)
+    order = {ref['evidenceId']: i for i, ref in enumerate(message['evidence'])}
+    for item in discussion.get('illustrations', []):
+        if all(key in order for key in item['ids']):
+            message.setdefault('illustrations', []).append(dict(
+                after=max(item['ids'], key=order.get), block=item['block'], revision=message['answerRevision']))

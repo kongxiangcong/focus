@@ -610,5 +610,243 @@
       "branches"
     ],
     "additionalProperties": false
+  },
+  "timeline": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "maxLength": 64
+      },
+      "type": {
+        "enum": [
+          "timeline"
+        ]
+      },
+      "title": {
+        "type": "string",
+        "maxLength": 40
+      },
+      "caption": {
+        "type": "string",
+        "maxLength": 80
+      },
+      "caveat": {
+        "type": "string",
+        "maxLength": 100
+      },
+      "events": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "when": {
+              "type": "string",
+              "maxLength": 24
+            },
+            "lane": {
+              "type": "string",
+              "maxLength": 16
+            },
+            "action": {
+              "type": "string",
+              "maxLength": 60
+            },
+            "boundary": {
+              "type": "boolean"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "minItems": 1,
+              "maxItems": 8
+            }
+          },
+          "required": [
+            "when",
+            "action",
+            "evidence"
+          ],
+          "additionalProperties": false
+        },
+        "minItems": 2,
+        "maxItems": 10
+      }
+    },
+    "required": [
+      "id",
+      "type",
+      "title",
+      "events"
+    ],
+    "additionalProperties": false
+  },
+  "formula": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "maxLength": 64
+      },
+      "type": {
+        "enum": [
+          "formula"
+        ]
+      },
+      "title": {
+        "type": "string",
+        "maxLength": 40
+      },
+      "caption": {
+        "type": "string",
+        "maxLength": 80
+      },
+      "caveat": {
+        "type": "string",
+        "maxLength": 100
+      },
+      "latex": {
+        "type": "string",
+        "maxLength": 320
+      },
+      "terms": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "maxLength": 40
+            },
+            "meaning": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "minItems": 1,
+              "maxItems": 8
+            }
+          },
+          "required": [
+            "symbol",
+            "meaning",
+            "evidence"
+          ],
+          "additionalProperties": false
+        },
+        "minItems": 1,
+        "maxItems": 8
+      }
+    },
+    "required": [
+      "id",
+      "type",
+      "title",
+      "latex",
+      "terms"
+    ],
+    "additionalProperties": false
+  },
+  "sourceTable": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "maxLength": 64
+      },
+      "type": {
+        "enum": [
+          "sourceTable"
+        ]
+      },
+      "title": {
+        "type": "string",
+        "maxLength": 40
+      },
+      "caption": {
+        "type": "string",
+        "maxLength": 80
+      },
+      "caveat": {
+        "type": "string",
+        "maxLength": 100
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "minItems": 1,
+        "maxItems": 1
+      }
+    },
+    "required": [
+      "id",
+      "type",
+      "title",
+      "evidence"
+    ],
+    "additionalProperties": false
+  },
+  "sourceFigure": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "maxLength": 64
+      },
+      "type": {
+        "enum": [
+          "sourceFigure"
+        ]
+      },
+      "title": {
+        "type": "string",
+        "maxLength": 40
+      },
+      "caption": {
+        "type": "string",
+        "maxLength": 80
+      },
+      "caveat": {
+        "type": "string",
+        "maxLength": 100
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "minItems": 1,
+        "maxItems": 1
+      },
+      "notes": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "minItems": 1,
+        "maxItems": 4
+      }
+    },
+    "required": [
+      "id",
+      "type",
+      "title",
+      "evidence",
+      "notes"
+    ],
+    "additionalProperties": false
   }
 }

@@ -17,7 +17,8 @@ from pathlib import Path
 
 from .backends import DEFAULT_BACKEND, BackendError
 from .backends.base import APPROVAL_TITLES, COMMAND_APPROVAL, FILE_APPROVAL, PERMISSIONS_APPROVAL, USER_INPUT
-from .core_bridge import CoreBridge, WorkspaceError, SourceLibrary, DiscussionApplication
+from .core_bridge import CoreBridge, WorkspaceError, LibraryOverviewIndex, SourceLibrary, DiscussionApplication
+from .figure_recovery import FigureRecovery
 from .store import Store
 from .status_notifications import StatusNotifications, fingerprint
 from . import chunk_explanation as explanation
@@ -38,12 +39,13 @@ from core.source_reading import SourceReading
 from .candidates import CandidateTurns
 from .answer_visual import displayed_summary, text_only, VisualRejected
 from .visual_tasks import VisualTasks
+from .backends.task_tools import discussion_tools
 from core.workspace_documents import write_document
 from .ingestion_inspector import IngestionInspector
 from .configuration import BackendBusyError, UserSettings
 from core.workspace_lifecycle import WorkspaceLease, create_workspace
 from core.source_management import SourceManagement
-from core.source_blocks import SourceBlocks
+from core.source_blocks import SourceBlocks, projected_blocks
 from core.source_provenance import reuse_bundle_reads
 from core.source_notes import check_sentence
 from core.reading_versions import ReadingVersions, pending_reset, selected_version, version_metadata, version_reading_directory
@@ -85,6 +87,7 @@ class HostService:
                  registry=None, verification=None, allow_unconfigured=False, startup=None, clock=time.time):
         workspace.mkdir(parents=True, exist_ok=True)
         self.workspace = workspace.resolve()
+        self._library_index = LibraryOverviewIndex()
         self.core = CoreBridge(self.workspace)
         self.core.instance_id = self.lease.instance_id
         self.clock = clock
@@ -94,8 +97,10 @@ class HostService:
         self.source_notes = self.discussion_app.notes
         self.source_highlights = self.discussion_app.highlights
         self.source_management = SourceManagement(self.workspace, self.store)
+        self.figure_recovery = FigureRecovery(self.workspace, self._figures_ready)
         self.ingestion = IngestionApplication(
             self.workspace,
+            on_source_ready=self.figure_recovery.enqueue,
             parser=ingestion_parser or AutoMinerUParser(),
             writer_id=writer_id,
         )
@@ -199,6 +204,11 @@ class HostService:
         self.retention_stop = threading.Event()
         self.retention_worker = threading.Thread(target=self._retain_logs, daemon=True)
         self.retention_worker.start()
+        self.figure_recovery.start()
+
+    def _figures_ready(self):
+        with self.lock:
+            self._publish_snapshot_locked()
 
     def _retain_logs(self):
         while not self.retention_stop.wait(3600):
@@ -326,6 +336,9 @@ class HostService:
             window['sourceBundleVersion'] = self.source_notes.bundle_version(note_source) if note_source else None
         except (OSError, ValueError, WorkspaceError):
             window['sourceBundleVersion'] = None
+        groups = self.figure_recovery.groups.get((note_source, window['sourceBundleVersion']))
+        if groups:
+            window['figureGroups'] = groups
         window['sourceGeneration'] = self.source_notes.generation(note_source) if note_source else 0
         window['resetVersion'] = sum(1 for source in selected_state.get('source_resets', {}).values() if source == note_source) + sum(
             1 for reset in selected_state.get('reading_version_resets', {}).values() if reset['sourceId'] == note_source)
@@ -386,6 +399,7 @@ class HostService:
             message.pop('visualDisplayed', None)
             if not self.visual_tasks.enabled:
                 message.pop('visual', None)
+                message.pop('illustrations', None)
         version = window['readingVersion']
         if self.visual_tasks.enabled and note_source:
             plan = selected_state.get('sources', {}).get(note_source, {}).get('current_plan_id')
@@ -402,13 +416,15 @@ class HostService:
             window[key] = operation if operation and (operation.get('sourceId'), operation.get('readingVersion', 1)) == (note_source, version) else None
         return window, selected_state, state_stamp
 
-    @reuse_bundle_reads()
+    @reuse_bundle_reads(fresh=True)
     def _project_snapshot(self, *, status_notifications=None):
+        # Index against fresh files first. The rest of this snapshot can
+        # then reuse the validated bundles on a cold start.
+        sources_overview = SourceLibrary(self.workspace).overview(index=self._library_index)
         # The overview fallback and task list share one readiness check per projection.
         preparation_status = cache(self.reading_app.status)
         window, selected_state, state_stamp = self._project_reading_window(preparation_status)
         window['configuration'] = self.configuration_status()
-        sources_overview = SourceLibrary(self.workspace).overview()
         window['blog'] = self._blog_summary(overview=sources_overview)
         preparations = {}
         for source_id in selected_state.get('sources', {}):
@@ -731,11 +747,11 @@ class HostService:
         with self.lock:
             self.source_clear.recover()
             version = self.reading_app.core._reading_version(source_id)
-            document = SourceReading(self.workspace).document(source_id, reading_version=version)
             with reuse_bundle_reads():
+                document = SourceReading(self.workspace).document(source_id, reading_version=version)
                 bundle = _source_bundle_at_version(self.workspace / 'sources' / source_id, document['bundleVersion'])
                 from core.source_provenance import SOURCE_ORIGINALS
-                source = SourceBlocks(bundle, document['markdown'])
+                source = projected_blocks(bundle, document['markdown'])
                 document['blocks'] = [
                     {'blockId': block['block_id'], 'offsets': block['offsets'],
                      'sourceLines': source.line_span(*block['offsets']),
@@ -1261,9 +1277,10 @@ class HostService:
         with self.lock:
             return SourceLibrary(self.workspace).deletion_impact(source_id)
 
+    @reuse_bundle_reads(fresh=True)
     def library_sources(self):
         with self.lock:
-            return SourceLibrary(self.workspace).overview()
+            return SourceLibrary(self.workspace).overview(index=self._library_index)
 
     def inbox_stage(self, attachment_id, *, topic_title=None, topic_id=None):
         with self.lock:
@@ -2619,7 +2636,9 @@ class HostService:
                 selection = registry, configuration, invocation
             if discussion:
                 temporary = tempfile.TemporaryDirectory(prefix='focus-discussion-')
+            illustrate = discussion and self.visual_tasks.enabled and not text_only(content)
             backend = self._build_backend(workspace=Path(temporary.name) if temporary else None,
+                                          tools=[*discussion_tools(), explanation.ILLUSTRATE] if illustrate else None,
                                           purpose='discussion' if discussion else 'business', selection=selection)
             with self.lock:
                 self.backend = backend
@@ -2628,6 +2647,8 @@ class HostService:
                     encoding='utf-8')
             else:
                 instructions = self._instructions()
+            if illustrate:
+                instructions += (Path(__file__).parent / 'prompts' / 'illustrate.md').read_text(encoding='utf-8')
             turn_skills = ()
             resume_key = None
             self._phase('连接助手', 'sessionStart')
@@ -2746,7 +2767,7 @@ class HostService:
     def _derive_discussion_visual(self, discussion, run_id):
         message = next((m for m in reversed(self.state['conversation']) if m.get('answerRunId') == run_id
                         and m.get('discussionId') == discussion['discussionId'] and m.get('role') == 'assistant'), None)
-        if not message or not message.get('evidence'):
+        if not message or not message.get('evidence') or message.get('illustrations'):
             return
         source = discussion['sourceId']
         version = discussion['readingVersion']
@@ -2904,7 +2925,7 @@ class HostService:
                         self._explanation_pack(current, scope)['contextPackHash'] != pack['contextPackHash']):
                     raise ValueError('段落上下文已改变')
                 record = dict(schemaVersion=2, scope=scope, contextPackHash=pack['contextPackHash'],
-                              promptVersion=explanation.PROMPT_VERSION, question=question, blocks=blocks,
+                              promptVersion=explanation.PROMPT_VERSION, question=question, blocks=blocks, rejected=framer.rejected,
                               evidenceIndex=pack['evidenceIndex'], completedAt=datetime.now(timezone.utc).isoformat())
                 write_document(path, record)
                 self._explanation_event(task, 'completed', record=record, rejected=framer.rejected)
@@ -3020,6 +3041,18 @@ class HostService:
                 reply = self._wait_approval(event, title, detail, choices=['accept', 'decline'])
             self._answer(request_id, {'success': bool(reply), 'text': json.dumps(reply or {'decision': 'cancel'}, ensure_ascii=False)})
             return
+        if params.get('tool') == 'focus_illustrate':
+            try:
+                with self.lock:
+                    scope = self.active_discussion
+                    if (not scope or self.stop_requested or not self.visual_tasks.enabled
+                            or text_only(scope['requestContent'])):
+                        raise ValueError('Illustrations disabled')
+                    result = explanation.register_illustration(scope, params.get('arguments'))
+                self._answer(request_id, {'success': True, 'text': json.dumps(result)})
+            except (ValueError, TypeError, RecursionError) as exc:
+                self._refuse(request_id, str(exc))
+            return
         if params.get('tool') != 'focus':
             self._refuse(request_id, 'Unsupported dynamic tool')
             return
@@ -3134,6 +3167,7 @@ class HostService:
                 message['evidence'] = [{**registry[key], 'messageId': message['messageId'],
                     'discussionId': message['discussionId'], 'answerRevision': message['answerRevision'],
                     'displayNumber': index + 1} for index, key in enumerate(ids) if key in registry]
+                explanation.attach_illustrations(message, self.active_discussion or {})
                 self.stream_messages[message['messageId']] = message
                 # Preserve existing durability: every applied fragment is saved.
                 # Reading receipts are business changes, never token side effects.
@@ -3328,6 +3362,7 @@ class HostService:
         if self.lease.handle.closed:
             return
         self.retention_stop.set()
+        self.figure_recovery.close()
         self.retention_worker.join(timeout=5)
         with self.lock:
             self.shutting_down = True

@@ -8,9 +8,27 @@ from unittest.mock import patch
 
 from core.local_mineru import LocalMinerUParser, LocalProbe
 from core.mineru import ParserError
-from core.mineru import _normalize
+from core.mineru import _normalize, _poll
 from core.mineru_selector import AutoMinerUParser
 from core.reading_workspace import _validate_parser_bundle
+
+
+class PollTimingTests(unittest.TestCase):
+    def test_period_includes_request_time_and_bounds_catch_up(self):
+        with patch('core.mineru.time') as clock, patch('core.mineru._json_request') as get:
+            clock.monotonic.side_effect = [0, 0.5, 3, 3, 7, 8.5, 8.5]
+            done = {'state': 'done'}
+            get.side_effect = [{}, {}, {'data': {'extract_result': [done]}}]
+            self.assertEqual(done, _poll('batch', 'token', 30, 3))
+            self.assertEqual([2.5, 1.5], [c.args[0] for c in clock.sleep.call_args_list])
+
+    def test_deadline_stops_before_another_request(self):
+        with patch('core.mineru.time') as clock, patch('core.mineru._json_request', return_value={}) as get:
+            clock.monotonic.side_effect = [0, 0.5, 1]
+            with self.assertRaisesRegex(ParserError, 'timed out'):
+                _poll('batch', 'token', 1, 3)
+            clock.sleep.assert_called_once_with(0.5)
+            get.assert_called_once()
 
 
 class FakeLocal:

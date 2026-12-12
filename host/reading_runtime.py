@@ -48,11 +48,28 @@ class AgentReadingRuntime:
             'Return JSON {"topic": string}. Do not claim the reader understood anything.',
             {'source_id': source_id, 'chunk_id': chunk_id, 'discussion': discussion})
 
+    def context_and_plan(self, *, source_id, ranges):
+        # Keep separate, resumable context passes for long sources. Only use
+        # joint generation with the adapter exercised against this schema.
+        if (len(ranges) != 1 or len(ranges[0]['source_text']) > 6000
+                or self.provenance.get('adapter') != 'codex'):
+            return None
+        return self._plan_candidate(source_id, ranges, None, joint=True)
+
     def plan(self, *, source_id, ranges, context):
+        return self._plan_candidate(source_id, ranges, context, joint=False)
+
+    def _plan_candidate(self, source_id, ranges, context, *, joint):
         numbered = [{**part, 'source_text': '\n'.join(
             f'{number}: {line}' for number, line in enumerate(
                 part['source_text'].split('\n'), part['source_lines'][0]))} for part in ranges]
-        return self._candidate('Return {chunks, glossary, excluded_ranges, structure, guide}. '
+        task = ('Read the entire short source once. Return one JSON object '
+                '{context, chunks, glossary, excluded_ranges, structure, guide}. '
+                'First give context as {structure, terms, symbols, references}, with a concise nonempty '
+                'structure summary and three arrays. Keep only terms, symbols and references needed for '
+                'accurate translation. The top-level structure below is the separate plan tree. '
+                if joint else 'Return {chunks, glossary, excluded_ranges, structure, guide}. ')
+        return self._candidate(task +
             'After constructing the tree, write guide as a coherent Chinese introduction grounded in the supplied text. '
             'Follow the Chinese structure and explain the problem, reasoning, evidence and limits, without invented '
             'claims or padding. Prefer 300–400 Chinese characters for substantial articles; never exceed 500. '
@@ -84,7 +101,7 @@ class AgentReadingRuntime:
             'If context.plan_feedback is present, correct that rejected candidate using the exact validation error. '
             'Do not create chunks containing only a section heading; combine with the related content. '
             'Line-number prefixes are annotations, not source text.',
-            {'source_id': source_id, 'ranges': numbered, 'context': context})
+            {'source_id': source_id, 'ranges': numbered, **({} if joint else {'context': context})})
 
     def opening(self, *, source_id, ranges):
         return self._candidate('一次返回 {structure, guide}。structure 为精简中文文章骨架，按原文论证顺序，'

@@ -236,6 +236,23 @@ class IngestionApplicationTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_only_changed_progress_is_persisted(self):
+        counts = []
+
+        class ProgressParser(ValidParser):
+            def parse(self, source, candidate, *, checkpoint):
+                for percent in [10, 10, 20]:
+                    checkpoint({'reference_id': 'batch', 'percent': percent})
+                    counts.append(write.call_count)
+                return super().parse(source, candidate)
+
+        app = IngestionApplication(self.workspace, parser=ProgressParser(), writer_id='host-a')
+        item = app.stage_pdf(self.pdf, topic_title='Systems')
+        app.confirm(item['item_id'], services=['mineru'], purpose='register source', scope='ingestion')
+        with patch.object(app, '_write', wraps=app._write) as write:
+            self.assertEqual('completed', app.process(item['item_id'], request_id='progress')['status'])
+        self.assertEqual([counts[0], counts[0], counts[0] + 1], counts)
+
     def test_publish_file_lock_is_retryable_without_reparsing(self):
         parser = ValidParser()
         app = IngestionApplication(self.workspace, parser=parser, writer_id='host-a')

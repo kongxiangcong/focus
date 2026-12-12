@@ -242,6 +242,7 @@ class IngestionApplication:
         parser: CandidateParser,
         writer_id: str,
         html_parser: CandidateParser | None = None,
+        on_source_ready=None,
     ):
         self.workspace = Path(workspace).resolve()
         if not self.workspace.is_dir():
@@ -250,6 +251,7 @@ class IngestionApplication:
             raise WorkspaceError("writer_invalid", "Writer identity is required")
         self.parser = parser
         self.html_parser = html_parser
+        self.on_source_ready = on_source_ready
         self.writer_id = writer_id.strip()
         self._state_lock = threading.RLock()
         self.core = IngestionCore(self.workspace)
@@ -762,8 +764,9 @@ class IngestionApplication:
                                 except Exception:
                                     pass
                             return
-                        current_step["checkpoint"] = dict(value)
-                        self._write(item_id, current)
+                        if current_step.get("checkpoint") != value:
+                            current_step["checkpoint"] = dict(value)
+                            self._write(item_id, current)
 
                 try:
                     checkpoint = parse_step.get("checkpoint")
@@ -920,6 +923,8 @@ class IngestionApplication:
                 version = self.core.version
         item["source_id"] = source_id
         self._write(item_id, item)
+        if self.on_source_ready is not None:
+            self.on_source_ready(source_id)
 
         with self._state_lock:
             item = self._read(item_id)

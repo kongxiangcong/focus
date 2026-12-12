@@ -301,6 +301,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not heartbeat and update is None and not value['ok']:
                     break
             return
+        if method == 'GET' and path.startswith('/reader/figures/'):
+            source, version, filename = unquote(path[len('/reader/figures/'):]).split('/', 2)
+            with service.lock:
+                data = service.figure_recovery.read(source, version, filename)
+            self._send(200, data, content_type='image/jpeg')
+            return
         if method == 'GET' and path.startswith('/reader/assets/'):
             source, relative = unquote(path[len('/reader/assets/'):]).split('/', 1)
             expected = parse_qs(urlsplit(self.path).query).get('bundle', [None])[0]
