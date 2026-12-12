@@ -1,0 +1,195 @@
+{"sample": "parse", "elapsed_ms": 354, "stage": "_json_request", "ms": 216, "batch_id": "cbd93ad2-648b-458d-a1e4-15068f072d73"}
+{"sample": "parse", "elapsed_ms": 818, "stage": "_upload", "ms": 461}
+{"sample": "parse", "elapsed_ms": 983, "stage": "_json_request", "ms": 163, "batch_id": "cbd93ad2-648b-458d-a1e4-15068f072d73", "state": "waiting-file"}
+{"sample": "parse", "elapsed_ms": 4408, "stage": "_json_request", "ms": 422, "batch_id": "cbd93ad2-648b-458d-a1e4-15068f072d73", "state": "pending"}
+{"sample": "parse", "elapsed_ms": 7820, "stage": "_json_request", "ms": 410, "batch_id": "cbd93ad2-648b-458d-a1e4-15068f072d73", "state": "running"}
+{"sample": "parse", "elapsed_ms": 11227, "stage": "_json_request", "ms": 403, "batch_id": "cbd93ad2-648b-458d-a1e4-15068f072d73", "state": "done"}
+{"sample": "parse", "elapsed_ms": 15815, "stage": "_download", "ms": 4581}
+{"sample": "parse", "elapsed_ms": 15922, "stage": "_normalize", "ms": 101}
+{"sample": "parse", "elapsed_ms": 16008, "stage": "publish", "rc": 0}
+{"sample": "parseB", "elapsed_ms": 329, "stage": "_json_request", "ms": 213, "batch_id": "d3487e0c-d6d9-4708-a264-aadc85850d7d"}
+{"sample": "parseB", "elapsed_ms": 493, "stage": "_upload", "ms": 159}
+{"sample": "parseB", "elapsed_ms": 676, "stage": "_json_request", "ms": 183, "batch_id": "d3487e0c-d6d9-4708-a264-aadc85850d7d", "state": "waiting-file"}
+{"sample": "parseB", "elapsed_ms": 3668, "stage": "_json_request", "ms": 174, "batch_id": "d3487e0c-d6d9-4708-a264-aadc85850d7d", "state": "pending"}
+{"sample": "parseB", "elapsed_ms": 6675, "stage": "_json_request", "ms": 181, "batch_id": "d3487e0c-d6d9-4708-a264-aadc85850d7d", "state": "pending"}
+{"sample": "parseB", "elapsed_ms": 9675, "stage": "_json_request", "ms": 181, "batch_id": "d3487e0c-d6d9-4708-a264-aadc85850d7d", "state": "running"}
+{"sample": "parseB", "elapsed_ms": 12684, "stage": "_json_request", "ms": 190, "batch_id": "d3487e0c-d6d9-4708-a264-aadc85850d7d", "state": "done"}
+{"sample": "parseB", "elapsed_ms": 12934, "stage": "_download", "ms": 246}
+{"sample": "parseB", "elapsed_ms": 13001, "stage": "_normalize", "ms": 63}
+{"sample": "parseB", "elapsed_ms": 13079, "stage": "publish", "rc": 0}
+{"sample": "modelA", "elapsed_ms": 225, "stage": "start"}
+{"sample": "modelA", "elapsed_ms": 306, "stage": "candidate", "task": "Read the supplied source range and u", "input_bytes": 1164}
+{"sample": "modelA", "elapsed_ms": 6172, "stage": "open_session", "ms": 5626, "purpose": "connectivity", "model": "gpt-6-astra", "turn": null}
+{"sample": "modelA", "elapsed_ms": 6255, "stage": "start_turn", "ms": 83, "purpose": "connectivity", "model": "gpt-6-astra", "turn": "01a26853-6d3a-7f31-9b6a-8dae514eb123"}
+{"sample": "modelA", "elapsed_ms": 13390, "stage": "first_text", "purpose": "connectivity"}
+{"sample": "modelA", "elapsed_ms": 19444, "stage": "close", "ms": 748, "purpose": "connectivity", "model": "gpt-6-astra", "turn": "01a26853-6d3a-7f31-9b6a-8dae514eb123"}
+{"sample": "modelA", "elapsed_ms": 21969, "stage": "open_session", "ms": 2482, "purpose": "candidate", "model": "gpt-6-astra", "turn": null}
+{"sample": "modelA", "elapsed_ms": 22049, "stage": "start_turn", "ms": 80, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26853-aaef-75f1-a898-4741a68e39d9"}
+{"sample": "modelA", "elapsed_ms": 36137, "stage": "first_text", "purpose": "candidate"}
+{"sample": "modelA", "elapsed_ms": 43204, "stage": "close", "ms": 509, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26853-aaef-75f1-a898-4741a68e39d9"}
+{"sample": "modelA", "elapsed_ms": 43205, "stage": "response", "task": "Read the supplied source range and u", "ms": 42899, "output_chars": 2278}
+{"sample": "modelA", "elapsed_ms": 43224, "stage": "candidate", "task": "Return {chunks, glossary, excluded_r", "input_bytes": 3503}
+{"sample": "modelA", "elapsed_ms": 45502, "stage": "open_session", "ms": 2277, "purpose": "candidate", "model": "gpt-6-astra", "turn": null}
+{"sample": "modelA", "elapsed_ms": 45548, "stage": "start_turn", "ms": 45, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26854-06dd-7d02-b2b9-7c2f18a5e9e4"}
+{"sample": "modelA", "elapsed_ms": 73054, "stage": "first_text", "purpose": "candidate"}
+{"sample": "modelA", "elapsed_ms": 81635, "stage": "close", "ms": 534, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26854-06dd-7d02-b2b9-7c2f18a5e9e4"}
+{"sample": "modelA", "elapsed_ms": 81637, "stage": "response", "task": "Return {chunks, glossary, excluded_r", "ms": 38412, "output_chars": 1472}
+{"sample": "modelA", "elapsed_ms": 81871, "stage": "candidate", "task": "Translate every supplied segment of ", "input_bytes": 4001}
+{"sample": "modelA", "elapsed_ms": 87733, "stage": "open_session", "ms": 5860, "purpose": "candidate", "model": "gpt-6-astra", "turn": null}
+{"sample": "modelA", "elapsed_ms": 87821, "stage": "start_turn", "ms": 86, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26854-abd4-7ac0-9d0d-31f2c6e1a508"}
+{"sample": "modelA", "elapsed_ms": 97358, "stage": "first_text", "purpose": "candidate"}
+{"sample": "modelA", "elapsed_ms": 100381, "stage": "close", "ms": 509, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26854-abd4-7ac0-9d0d-31f2c6e1a508"}
+{"sample": "modelA", "elapsed_ms": 100383, "stage": "response", "task": "Translate every supplied segment of ", "ms": 18511, "output_chars": 488}
+{"sample": "modelA", "elapsed_ms": 100554, "stage": "candidate", "task": "Check all chunks for omissions, term", "input_bytes": 8456}
+{"sample": "modelA", "elapsed_ms": 103584, "stage": "open_session", "ms": 3028, "purpose": "candidate", "model": "gpt-6-astra", "turn": null}
+{"sample": "modelA", "elapsed_ms": 103663, "stage": "start_turn", "ms": 78, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26854-e9bf-7fc0-9bff-b755a9b5c2d0"}
+{"sample": "modelA", "elapsed_ms": 112515, "stage": "first_text", "purpose": "candidate"}
+{"sample": "modelA", "elapsed_ms": 113835, "stage": "close", "ms": 482, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26854-e9bf-7fc0-9bff-b755a9b5c2d0"}
+{"sample": "modelA", "elapsed_ms": 113836, "stage": "response", "task": "Check all chunks for omissions, term", "ms": 13282, "output_chars": 106}
+{"sample": "modelA", "elapsed_ms": 114070, "stage": "finish", "status": "ready", "error": "None", "ready": true, "run": "230d4343fbad428386e076552b828311", "passed": true, "total": 3}
+{"sample": "modelA", "elapsed_ms": 114129, "stage": "document", "status": "ready", "segments": 7, "numbers": true}
+{"sample": "modelB", "elapsed_ms": 155, "stage": "start"}
+{"sample": "modelB", "elapsed_ms": 196, "stage": "candidate", "task": "Read the entire short source once. R", "input_bytes": 1189}
+{"sample": "modelB", "elapsed_ms": 2485, "stage": "open_session", "ms": 2215, "purpose": "connectivity", "model": "gpt-6-astra", "turn": null}
+{"sample": "modelB", "elapsed_ms": 2532, "stage": "start_turn", "ms": 46, "purpose": "connectivity", "model": "gpt-6-astra", "turn": "01a26855-b621-7fa2-8b12-3d869a11bba0"}
+{"sample": "modelB", "elapsed_ms": 11951, "stage": "first_text", "purpose": "connectivity"}
+{"sample": "modelB", "elapsed_ms": 14908, "stage": "close", "ms": 473, "purpose": "connectivity", "model": "gpt-6-astra", "turn": "01a26855-b621-7fa2-8b12-3d869a11bba0"}
+{"sample": "modelB", "elapsed_ms": 19747, "stage": "open_session", "ms": 4833, "purpose": "candidate", "model": "gpt-6-astra", "turn": null}
+{"sample": "modelB", "elapsed_ms": 19855, "stage": "start_turn", "ms": 107, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26855-f994-75e1-b723-e79f790b528a"}
+{"sample": "modelB", "elapsed_ms": 44208, "stage": "first_text", "purpose": "candidate"}
+{"sample": "modelB", "elapsed_ms": 53027, "stage": "close", "ms": 504, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26855-f994-75e1-b723-e79f790b528a"}
+{"sample": "modelB", "elapsed_ms": 53029, "stage": "response", "task": "Read the entire short source once. R", "ms": 52832, "output_chars": 1579}
+{"sample": "modelB", "elapsed_ms": 53246, "stage": "candidate", "task": "Translate every supplied segment of ", "input_bytes": 1965}
+{"sample": "modelB", "elapsed_ms": 55403, "stage": "open_session", "ms": 2155, "purpose": "candidate", "model": "gpt-6-astra", "turn": null}
+{"sample": "modelB", "elapsed_ms": 55458, "stage": "start_turn", "ms": 55, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26856-84d7-7c72-b451-e85ae413600b"}
+{"sample": "modelB", "elapsed_ms": 67980, "stage": "first_text", "purpose": "candidate"}
+{"sample": "modelB", "elapsed_ms": 71101, "stage": "close", "ms": 477, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26856-84d7-7c72-b451-e85ae413600b"}
+{"sample": "modelB", "elapsed_ms": 71103, "stage": "response", "task": "Translate every supplied segment of ", "ms": 17856, "output_chars": 486}
+{"sample": "modelB", "elapsed_ms": 71270, "stage": "candidate", "task": "Check all chunks for omissions, term", "input_bytes": 6456}
+{"sample": "modelB", "elapsed_ms": 79534, "stage": "open_session", "ms": 8261, "purpose": "candidate", "model": "gpt-6-astra", "turn": null}
+{"sample": "modelB", "elapsed_ms": 79596, "stage": "start_turn", "ms": 61, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26856-e31a-7653-8972-ff098b192df0"}
+{"sample": "modelB", "elapsed_ms": 87140, "stage": "first_text", "purpose": "candidate"}
+{"sample": "modelB", "elapsed_ms": 87772, "stage": "close", "ms": 466, "purpose": "candidate", "model": "gpt-6-astra", "turn": "01a26856-e31a-7653-8972-ff098b192df0"}
+{"sample": "modelB", "elapsed_ms": 87773, "stage": "response", "task": "Check all chunks for omissions, term", "ms": 16503, "output_chars": 106}
+{"sample": "modelB", "elapsed_ms": 88004, "stage": "finish", "status": "ready", "error": "None", "ready": true, "run": "532c6ab0571b475e83a8c6d61c1f6723", "passed": true, "total": 3}
+{"sample": "modelB", "elapsed_ms": 88066, "stage": "document", "status": "ready", "segments": 7, "numbers": true}
+{"sample": "l0", "open_ms": 1677}
+{"sample": "l0", "key": "list", "rebuilt": [], "ms": [351.71, 326.37, 317.81, 337.51, 341.57, 387.89, 402.79], "median": 339.53999999999996}
+{"sample": "l0", "key": "full", "rebuilt": [], "ms": [649.15, 707.65, 632.03, 611.5, 623.5, 690.26, 644.85], "median": 638.44}
+{"sample": "l0", "key": "window", "rebuilt": [], "ms": [45.45, 56.03, 59.88, 45.53, 44.02, 47.93, 48.75], "median": 48.34}
+{"sample": "l1", "open_ms": 1916}
+{"sample": "l1", "key": "list", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [28.26, 25.28, 22.77, 25.74, 24.69, 25.93, 27.88], "median": 25.509999999999998}
+{"sample": "l1", "key": "full", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [313.77, 318.25, 338.31, 308.23, 285.44, 322.89, 312.33], "median": 315.28999999999996}
+{"sample": "l1", "key": "window", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [50.61, 48.08, 39.37, 43.75, 42.34, 41.13, 36.68], "median": 41.735}
+{"sample": "l2", "open_ms": 3369}
+{"sample": "l2", "key": "list", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [43.4, 39.13, 41.07, 39.33, 40.19, 41.56, 104.92], "median": 40.629999999999995}
+{"sample": "l2", "key": "full", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [722.05, 564.88, 635.58, 687.63, 623.27, 638.31, 592.9], "median": 629.425}
+{"sample": "l2", "key": "window", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [87.57, 73.19, 86.15, 79.5, 91.91, 74.24, 88.15], "median": 82.825}
+{"sample": "l3", "open_ms": 1752}
+{"sample": "l3", "key": "list", "rebuilt": [], "ms": [406.75, 388.17, 384.89, 391.23, 394.87, 387.9, 367.38], "median": 388.03499999999997}
+{"sample": "l3", "key": "full", "rebuilt": [], "ms": [580.12, 618.84, 634.62, 644.18, 657.46, 632.31, 647.74], "median": 639.4}
+{"sample": "l3", "key": "window", "rebuilt": [], "ms": [48.54, 41.03, 45.16, 45.93, 46.8, 37.78, 38.51], "median": 43.095}
+{"sample": "l4", "open_ms": 1876}
+{"sample": "l4", "key": "list", "rebuilt": [0, 0, 0, 0, 1, 0, 0], "ms": [242.16, 255.33, 239.79, 217.01, 246.64, 25.81, 28.3], "median": 228.39999999999998}
+{"sample": "l4", "key": "full", "rebuilt": [0, 0, 0, 0, 0, 1, 0], "ms": [342.9, 313.73, 306.41, 355.77, 303.99, 476.84, 393.58], "median": 334.75}
+{"sample": "l4", "key": "window", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [51.97, 51.02, 46.86, 49.3, 49.95, 41.71, 39.64], "median": 48.08}
+{"sample": "l5", "open_ms": 4048}
+{"sample": "l5", "key": "list", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [67.83, 39.78, 46.91, 41.04, 41.48, 43.27, 45.04], "median": 42.375}
+{"sample": "l5", "key": "full", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [637.97, 608.34, 635.17, 627.1, 702.25, 668.05, 820.54], "median": 651.6099999999999}
+{"sample": "l5", "key": "window", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [131.59, 138.3, 102.32, 150.28, 110.84, 83.28, 77.88], "median": 106.58}
+{"sample": "l6", "open_ms": 2025}
+{"sample": "l6", "key": "list", "rebuilt": [], "ms": [431.36, 388.42, 401.74, 389.13, 390.03, 399.61, 382.57], "median": 389.58}
+{"sample": "l6", "key": "full", "rebuilt": [], "ms": [695.96, 679.63, 680.72, 668.0, 658.6, 658.44, 652.85], "median": 663.3}
+{"sample": "l6", "key": "window", "rebuilt": [], "ms": [52.2, 54.1, 51.07, 56.03, 57.87, 57.92, 57.99], "median": 56.95}
+{"sample": "l7", "open_ms": 2229}
+{"sample": "l7", "key": "list", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [29.87, 26.35, 20.76, 25.47, 28.02, 29.62, 29.59], "median": 27.185000000000002}
+{"sample": "l7", "key": "full", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [348.23, 354.97, 370.33, 366.41, 365.14, 338.19, 386.79], "median": 365.775}
+{"sample": "l7", "key": "window", "rebuilt": [0, 0, 0, 0, 0, 0, 0], "ms": [55.02, 59.14, 51.27, 50.79, 47.51, 58.84, 51.03], "median": 51.150000000000006}
+{"sample": "l8", "open_ms": 1855}
+{"sample": "l8", "key": "list", "rebuilt": [], "ms": [389.97, 407.77, 419.22, 364.73, 390.79, 434.43, 452.94], "median": 413.495}
+{"sample": "l8", "key": "full", "rebuilt": [], "ms": [729.01, 763.98, 680.09, 658.91, 671.79, 690.19, 680.94], "median": 680.5150000000001}
+{"sample": "l8", "key": "window", "rebuilt": [], "ms": [56.27, 49.28, 48.96, 50.64, 56.19, 53.82, 53.19], "median": 51.915}
+{"sample": "lscale", "case": "full", "sources": 36, "rebuilt": 36, "ms": [1809.74, 596.54, 613.9, 571.12, 613.15]}
+{"sample": "lscale", "case": "cold", "sources": 36, "rebuilt": 36, "ms": [691.06]}
+{"sample": "lscale", "case": "warm", "sources": 36, "rebuilt": 0, "ms": [105.4, 93.92, 88.91, 102.7, 93.47]}
+{"sample": "lscale", "case": "edit", "sources": 36, "rebuilt": 1, "ms": [103.51, 121.83, 121.46, 115.69, 132.76]}
+{"sample": "scale2", "case": "full", "sources": 36, "rebuilt": 36, "ms": [2112.8, 696.91, 661.67, 663.68, 704.16]}
+{"sample": "scale2", "case": "cold", "sources": 36, "rebuilt": 36, "ms": [783.07]}
+{"sample": "scale2", "case": "warm", "sources": 36, "rebuilt": 0, "ms": [97.61, 117.94, 103.91, 107.91, 118.88]}
+{"sample": "scale2", "case": "edit", "sources": 36, "rebuilt": 1, "ms": [124.79, 110.43, 130.69, 111.62, 114.86]}
+{"sample": "a1", "open_ms": 1607}
+{"sample": "a1", "i": 0, "j": 0, "visible": 2400, "render": 1011, "fonts": [[1904, 2394], [1904, 2392]], "long": [54, 52, 879, 54, 112, 84, 57, 72], "doc_end": 1389, "dom": 3947, "lines": 326, "math": 16, "ScriptDuration": 491, "LayoutDuration": 519, "RecalcStyleDuration": 45, "TaskDuration": 1474, "same_source": true}
+{"sample": "a1", "i": 0, "j": 1, "visible": 1870, "render": 617, "fonts": [[1759, 1876], [1759, 1874]], "long": [588, 142, 112, 56], "doc_end": 1253, "dom": 3952, "lines": 326, "math": 16, "ScriptDuration": 528, "LayoutDuration": 68, "RecalcStyleDuration": 42, "TaskDuration": 799, "same_source": true}
+{"sample": "a1", "i": 1, "j": 0, "visible": 2378, "render": 964, "fonts": [[1816, 2376], [1817, 2376]], "long": [931, 154, 89, 56, 50, 57, 96, 52], "doc_end": 1414, "dom": 3942, "lines": 326, "math": 16, "ScriptDuration": 469, "LayoutDuration": 580, "RecalcStyleDuration": 49, "TaskDuration": 1195, "same_source": true}
+{"sample": "a1", "i": 1, "j": 1, "visible": 1702, "render": 437, "fonts": [[1630, 1704], [1630, 1702]], "long": [406, 126, 84, 50, 58, 64], "doc_end": 1265, "dom": 3952, "lines": 326, "math": 16, "ScriptDuration": 385, "LayoutDuration": 40, "RecalcStyleDuration": 30, "TaskDuration": 573, "same_source": true}
+{"sample": "a2", "open_ms": 1760}
+{"sample": "a2", "i": 0, "j": 0, "visible": 2377, "render": 941, "fonts": [[1862, 2371], [1862, 2368]], "long": [65, 59, 898, 114, 79, 72, 62, 51, 94, 51], "doc_end": 1436, "dom": 3941, "lines": 326, "math": 16, "ScriptDuration": 514, "LayoutDuration": 535, "RecalcStyleDuration": 52, "TaskDuration": 1452, "same_source": true}
+{"sample": "a2", "i": 0, "j": 1, "visible": 1656, "render": 514, "fonts": [[1583, 1661], [1583, 1660]], "long": [487, 115, 102, 72], "doc_end": 1142, "dom": 3952, "lines": 326, "math": 16, "ScriptDuration": 455, "LayoutDuration": 46, "RecalcStyleDuration": 43, "TaskDuration": 682, "same_source": true}
+{"sample": "a2", "i": 1, "j": 0, "visible": 2315, "render": 996, "fonts": [[1774, 2312], [1774, 2308]], "long": [962, 113, 88, 63, 56, 56, 83, 56], "doc_end": 1319, "dom": 3942, "lines": 326, "math": 16, "ScriptDuration": 517, "LayoutDuration": 560, "RecalcStyleDuration": 53, "TaskDuration": 1231, "same_source": true}
+{"sample": "a2", "i": 1, "j": 1, "visible": 1911, "render": 620, "fonts": [[1823, 1916], [1823, 1913]], "long": [591, 160, 87, 70, 59], "doc_end": 1291, "dom": 3952, "lines": 326, "math": 16, "ScriptDuration": 540, "LayoutDuration": 57, "RecalcStyleDuration": 45, "TaskDuration": 773, "same_source": true}
+{"sample": "b1", "open_ms": 1922}
+{"sample": "b1", "i": 0, "j": 0, "visible": 2058, "render": 966, "fonts": [[1506, 2023], [1506, 2021]], "long": [70, 896, 140, 103, 70, 62, 90], "doc_end": 1092, "dom": 3936, "lines": 326, "math": 16, "ScriptDuration": 512, "LayoutDuration": 540, "RecalcStyleDuration": 54, "TaskDuration": 1230, "same_source": true}
+{"sample": "b1", "i": 0, "j": 1, "visible": 1241, "render": 361, "fonts": [[1162, 1234], [1162, 1233]], "long": [324, 140, 65, 57, 55], "doc_end": 880, "dom": 3957, "lines": 326, "math": 16, "ScriptDuration": 298, "LayoutDuration": 39, "RecalcStyleDuration": 36, "TaskDuration": 493, "same_source": true}
+{"sample": "b1", "i": 1, "j": 0, "visible": 1925, "render": 906, "fonts": [[1371, 1912], [1371, 1913]], "long": [862, 164, 84, 61, 54, 54, 77], "doc_end": 1019, "dom": 3942, "lines": 326, "math": 16, "ScriptDuration": 423, "LayoutDuration": 564, "RecalcStyleDuration": 48, "TaskDuration": 1136, "same_source": true}
+{"sample": "b1", "i": 1, "j": 1, "visible": 1297, "render": 371, "fonts": [[1218, 1295], [1218, 1293]], "long": [339, 124, 96, 60], "doc_end": 926, "dom": 3957, "lines": 326, "math": 16, "ScriptDuration": 305, "LayoutDuration": 47, "RecalcStyleDuration": 35, "TaskDuration": 511, "same_source": true}
+{"sample": "b2", "open_ms": 1886}
+{"sample": "b2", "i": 0, "j": 0, "visible": 2072, "render": 952, "fonts": [[1520, 2047], [1520, 2041]], "long": [57, 54, 891, 130, 105, 52, 59, 83], "doc_end": 1120, "dom": 3942, "lines": 326, "math": 16, "ScriptDuration": 473, "LayoutDuration": 548, "RecalcStyleDuration": 57, "TaskDuration": 1189, "same_source": true}
+{"sample": "b2", "i": 0, "j": 1, "visible": 1170, "render": 330, "fonts": [[1104, 1168], [1105, 1168]], "long": [302, 133, 109, 100, 55, 57, 69], "doc_end": 840, "dom": 3942, "lines": 326, "math": 16, "ScriptDuration": 278, "LayoutDuration": 37, "RecalcStyleDuration": 32, "TaskDuration": 454, "same_source": true}
+{"sample": "b2", "i": 1, "j": 0, "visible": 1921, "render": 936, "fonts": [[1372, 1887], [1372, 1882]], "long": [863, 146, 94, 66, 57, 60, 94], "doc_end": 985, "dom": 3936, "lines": 326, "math": 16, "ScriptDuration": 454, "LayoutDuration": 539, "RecalcStyleDuration": 59, "TaskDuration": 1180, "same_source": true}
+{"sample": "b2", "i": 1, "j": 1, "visible": 1473, "render": 425, "fonts": [[1385, 1467], [1385, 1469]], "long": [390, 100, 94, 59, 51, 75], "doc_end": 1048, "dom": 3947, "lines": 326, "math": 16, "ScriptDuration": 349, "LayoutDuration": 49, "RecalcStyleDuration": 51, "TaskDuration": 587, "same_source": true}
+{"sample": "web.old", "open_ms": 1690}
+{"sample": "web.old", "i": 0, "j": 0, "visible": 2483, "render": 1079, "long": [54, 64, 917, 58, 116, 83, 56, 83], "doc_end": 1404, "dom": 3942, "lines": 326, "math": 16, "ScriptDuration": 543, "LayoutDuration": 503, "RecalcStyleDuration": 58, "TaskDuration": 1541, "same_source": true}
+{"sample": "web.old", "i": 0, "j": 1, "visible": 1586, "render": 436, "long": [414, 106, 78, 57, 50, 61, 66, 50], "doc_end": 1150, "dom": 3947, "lines": 326, "math": 16, "ScriptDuration": 383, "LayoutDuration": 42, "RecalcStyleDuration": 40, "TaskDuration": 599, "same_source": true}
+{"sample": "web.old", "i": 1, "j": 0, "visible": 2328, "render": 1011, "long": [972, 137, 108, 66, 59, 59, 88], "doc_end": 1317, "dom": 3936, "lines": 326, "math": 16, "ScriptDuration": 554, "LayoutDuration": 539, "RecalcStyleDuration": 65, "TaskDuration": 1282, "same_source": true}
+{"sample": "web.old", "i": 1, "j": 1, "visible": 1809, "render": 457, "long": [434, 143, 84, 84], "doc_end": 1352, "dom": 3952, "lines": 326, "math": 16, "ScriptDuration": 383, "LayoutDuration": 58, "RecalcStyleDuration": 37, "TaskDuration": 595, "same_source": true}
+{"sample": "web.tree", "open_ms": 1652}
+{"sample": "web.tree", "i": 0, "j": 0, "visible": 2339, "render": 907, "long": [52, 845, 135, 82, 60, 59], "doc_end": 1432, "dom": 3936, "lines": 326, "math": 16, "ScriptDuration": 424, "LayoutDuration": 549, "RecalcStyleDuration": 50, "TaskDuration": 1405, "same_source": true}
+{"sample": "web.tree", "i": 0, "j": 1, "visible": 1576, "render": 443, "long": [407, 121, 73], "doc_end": 1133, "dom": 3957, "lines": 326, "math": 16, "ScriptDuration": 363, "LayoutDuration": 57, "RecalcStyleDuration": 45, "TaskDuration": 608, "same_source": true}
+{"sample": "web.tree", "i": 1, "j": 0, "visible": 2236, "render": 919, "long": [888, 124, 96, 66, 66, 73], "doc_end": 1317, "dom": 3947, "lines": 326, "math": 16, "ScriptDuration": 441, "LayoutDuration": 583, "RecalcStyleDuration": 57, "TaskDuration": 1196, "same_source": true}
+{"sample": "web.tree", "i": 1, "j": 1, "visible": 1621, "render": 361, "long": [343, 111, 77, 55, 62], "doc_end": 1260, "dom": 3952, "lines": 326, "math": 16, "ScriptDuration": 315, "LayoutDuration": 41, "RecalcStyleDuration": 35, "TaskDuration": 511, "same_source": true}
+{"sample": "web.font", "open_ms": 1780}
+{"sample": "web.font", "i": 0, "j": 0, "visible": 1839, "render": 738, "fonts": [[251, 271], [251, 277]], "long": [66, 683, 124, 80, 55, 80, 53], "doc_end": 1101, "dom": 3957, "lines": 326, "math": 16, "ScriptDuration": 382, "LayoutDuration": 418, "RecalcStyleDuration": 42, "TaskDuration": 957, "same_source": true}
+{"sample": "web.font", "i": 0, "j": 1, "visible": 1573, "render": 484, "fonts": [[177, 194], [177, 224]], "long": [450, 98, 81, 52, 63, 56], "doc_end": 1089, "dom": 3957, "lines": 326, "math": 16, "ScriptDuration": 278, "LayoutDuration": 190, "RecalcStyleDuration": 29, "TaskDuration": 809, "same_source": true}
+{"sample": "web.font", "i": 1, "j": 0, "visible": 2145, "render": 838, "fonts": [[134, 176], [134, 174]], "long": [63, 814, 132, 86, 53, 62, 73], "doc_end": 1307, "dom": 3957, "lines": 326, "math": 16, "ScriptDuration": 490, "LayoutDuration": 465, "RecalcStyleDuration": 60, "TaskDuration": 1154, "same_source": true}
+{"sample": "web.font", "i": 1, "j": 1, "visible": 1667, "render": 598, "fonts": [[42, 63], [42, 106]], "long": [570, 132, 80, 67, 73, 59], "doc_end": 1069, "dom": 3957, "lines": 326, "math": 16, "ScriptDuration": 393, "LayoutDuration": 198, "RecalcStyleDuration": 33, "TaskDuration": 820, "same_source": true}
+{"sample": "a3", "open_ms": 1691}
+{"sample": "a3", "i": 0, "j": 0, "visible": 2403, "render": 978, "fonts": [[1907, 2400], [1908, 2395]], "long": [50, 57, 908, 59, 138, 119, 92, 57, 83], "doc_end": 1425, "dom": 3947, "lines": 326, "math": 16, "ScriptDuration": 514, "LayoutDuration": 516, "RecalcStyleDuration": 62, "TaskDuration": 1457, "same_source": true}
+{"sample": "a3", "i": 0, "j": 1, "visible": 1625, "render": 453, "fonts": [[1536, 1627], [1536, 1626]], "long": [426, 119, 72, 68], "doc_end": 1172, "dom": 3952, "lines": 326, "math": 16, "ScriptDuration": 393, "LayoutDuration": 48, "RecalcStyleDuration": 35, "TaskDuration": 595, "same_source": true}
+{"sample": "a3", "i": 1, "j": 0, "visible": 2251, "render": 979, "fonts": [[1685, 2241], [1685, 2244]], "long": [939, 56, 127, 90, 65, 80], "doc_end": 1272, "dom": 3942, "lines": 326, "math": 16, "ScriptDuration": 482, "LayoutDuration": 575, "RecalcStyleDuration": 58, "TaskDuration": 1217, "same_source": true}
+{"sample": "a3", "i": 1, "j": 1, "visible": 1727, "render": 488, "fonts": [[1630, 1715], [1630, 1714]], "long": [448, 128, 120, 80, 58, 80], "doc_end": 1239, "dom": 3952, "lines": 326, "math": 16, "ScriptDuration": 414, "LayoutDuration": 53, "RecalcStyleDuration": 40, "TaskDuration": 625, "same_source": true}
+{"sample": "a4", "open_ms": 1842}
+{"sample": "a4", "i": 0, "j": 0, "visible": 2489, "render": 994, "fonts": [[1960, 2484], [1960, 2487]], "long": [57, 927, 141, 87, 87, 72, 58, 72], "doc_end": 1495, "dom": 3942, "lines": 326, "math": 16, "ScriptDuration": 498, "LayoutDuration": 552, "RecalcStyleDuration": 50, "TaskDuration": 1501, "same_source": true}
+{"sample": "a4", "i": 0, "j": 1, "visible": 1590, "render": 472, "fonts": [[1511, 1587], [1511, 1592]], "long": [440, 113, 79, 71], "doc_end": 1118, "dom": 3952, "lines": 326, "math": 16, "ScriptDuration": 412, "LayoutDuration": 42, "RecalcStyleDuration": 39, "TaskDuration": 612, "same_source": true}
+{"sample": "a4", "i": 1, "j": 0, "visible": 2312, "render": 993, "fonts": [[1792, 2314], [1792, 2312]], "long": [61, 964, 54, 149, 81, 57, 51, 88], "doc_end": 1319, "dom": 3942, "lines": 326, "math": 16, "ScriptDuration": 563, "LayoutDuration": 551, "RecalcStyleDuration": 50, "TaskDuration": 1267, "same_source": true}
+{"sample": "a4", "i": 1, "j": 1, "visible": 1705, "render": 469, "fonts": [[1628, 1718], [1628, 1700]], "long": [443, 110, 85, 67, 65, 50], "doc_end": 1236, "dom": 3952, "lines": 326, "math": 16, "ScriptDuration": 399, "LayoutDuration": 48, "RecalcStyleDuration": 42, "TaskDuration": 606, "same_source": true}
+{"sample": "c1", "open_ms": 3173}
+{"sample": "c1", "i": 0, "j": 0, "visible": 2651, "render": 1049, "fonts": [[2085, 2656], [2085, 2649]], "long": [57, 56, 900, 127, 94, 60, 82], "doc_end": 1602, "dom": 3936, "lines": 326, "math": 16, "ScriptDuration": 452, "LayoutDuration": 585, "RecalcStyleDuration": 48, "TaskDuration": 1523, "same_source": true}
+{"sample": "c1", "i": 0, "j": 1, "visible": 1291, "render": 447, "fonts": [[1191, 1276], [1191, 1275]], "long": [402, 118, 66, 94, 58, 50], "doc_end": 844, "dom": 3957, "lines": 326, "math": 16, "ScriptDuration": 371, "LayoutDuration": 53, "RecalcStyleDuration": 34, "TaskDuration": 566, "same_source": true}
+{"sample": "c1", "i": 1, "j": 0, "visible": 1900, "render": 878, "fonts": [[1404, 1897], [1404, 1893]], "long": [842, 130, 92, 65, 62, 50, 81, 57], "doc_end": 1022, "dom": 3941, "lines": 326, "math": 16, "ScriptDuration": 457, "LayoutDuration": 517, "RecalcStyleDuration": 41, "TaskDuration": 1101, "same_source": true}
+{"sample": "c1", "i": 1, "j": 1, "visible": 1395, "render": 450, "fonts": [[1303, 1381], [1303, 1378]], "long": [401, 140, 95, 104, 55, 51, 85], "doc_end": 945, "dom": 3947, "lines": 326, "math": 16, "ScriptDuration": 379, "LayoutDuration": 40, "RecalcStyleDuration": 34, "TaskDuration": 580, "same_source": true}
+{"sample": "c2", "open_ms": 1753}
+{"sample": "c2", "i": 0, "j": 0, "visible": 2443, "render": 1405, "fonts": [[1608, 2174], [1608, 2174]], "long": [53, 1094, 79, 223, 94, 128, 78, 59, 66], "doc_end": 1038, "dom": 3931, "lines": 326, "math": 16, "ScriptDuration": 644, "LayoutDuration": 591, "RecalcStyleDuration": 63, "TaskDuration": 1595, "same_source": true}
+{"sample": "c2", "i": 0, "j": 1, "visible": 1286, "render": 426, "fonts": [[1213, 1277], [1213, 1279]], "long": [392, 120, 86, 58, 51], "doc_end": 860, "dom": 3957, "lines": 326, "math": 16, "ScriptDuration": 367, "LayoutDuration": 37, "RecalcStyleDuration": 35, "TaskDuration": 550, "same_source": true}
+{"sample": "c2", "i": 1, "j": 0, "visible": 2068, "render": 977, "fonts": [[1476, 2068], [1476, 2048]], "long": [55, 933, 150, 83, 106, 68, 52, 56, 68], "doc_end": 1091, "dom": 3936, "lines": 326, "math": 16, "ScriptDuration": 474, "LayoutDuration": 606, "RecalcStyleDuration": 51, "TaskDuration": 1243, "same_source": true}
+{"sample": "c2", "i": 1, "j": 1, "visible": 1414, "render": 498, "fonts": [[1315, 1394], [1315, 1405]], "long": [453, 109, 73, 50, 55], "doc_end": 916, "dom": 3957, "lines": 326, "math": 16, "ScriptDuration": 408, "LayoutDuration": 51, "RecalcStyleDuration": 41, "TaskDuration": 614, "same_source": true}
+{"sample": "final", "open_ms": 2571}
+{"sample": "final", "i": 0, "j": 0, "visible": 2716, "render": 1154, "fonts": [[2003, 2710], [2003, 2704]], "long": [65, 68, 1095, 56, 199, 144, 122, 88, 84, 74, 71], "doc_end": 1562, "dom": 3926, "lines": 326, "math": 16, "ScriptDuration": 513, "LayoutDuration": 738, "RecalcStyleDuration": 62, "TaskDuration": 1740, "same_source": true}
+{"sample": "final", "i": 0, "j": 1, "visible": 1628, "render": 464, "fonts": [[1524, 1620], [1524, 1617]], "long": [421, 162, 144, 61, 59, 86], "doc_end": 1164, "dom": 3936, "lines": 326, "math": 16, "ScriptDuration": 375, "LayoutDuration": 59, "RecalcStyleDuration": 47, "TaskDuration": 617, "same_source": true}
+{"sample": "final", "i": 1, "j": 0, "visible": 2419, "render": 1080, "fonts": [[1768, 2414], [1769, 2411]], "long": [65, 1037, 54, 181, 129, 66, 53, 52, 83], "doc_end": 1339, "dom": 3931, "lines": 326, "math": 16, "ScriptDuration": 515, "LayoutDuration": 678, "RecalcStyleDuration": 63, "TaskDuration": 1368, "same_source": true}
+{"sample": "final", "i": 1, "j": 1, "visible": 1523, "render": 461, "fonts": [[1418, 1528], [1419, 1525]], "long": [422, 173, 135, 101, 54, 69], "doc_end": 1062, "dom": 3942, "lines": 326, "math": 16, "ScriptDuration": 362, "LayoutDuration": 62, "RecalcStyleDuration": 45, "TaskDuration": 585, "same_source": true}
+{"sample": "a5", "open_ms": 1861}
+{"sample": "a5", "i": 0, "j": 0, "visible": 2739, "render": 1100, "fonts": [[2154, 2731], [2154, 2730]], "long": [53, 1060, 63, 169, 99, 98, 71, 70], "doc_end": 1639, "dom": 3941, "lines": 326, "math": 16, "ScriptDuration": 573, "LayoutDuration": 610, "RecalcStyleDuration": 57, "TaskDuration": 1533, "same_source": true}
+{"sample": "a5", "i": 0, "j": 1, "visible": 1701, "render": 472, "fonts": [[1621, 1702], [1621, 1702]], "long": [445, 157, 96, 51, 66], "doc_end": 1229, "dom": 3947, "lines": 326, "math": 16, "ScriptDuration": 400, "LayoutDuration": 51, "RecalcStyleDuration": 43, "TaskDuration": 633, "same_source": true}
+{"sample": "final2", "open_ms": 2351}
+{"sample": "final2", "i": 0, "j": 0, "visible": 2466, "render": 1046, "fonts": [[1782, 2460], [1782, 2457]], "long": [62, 1000, 172, 140, 135, 64, 57, 50, 113], "doc_end": 1420, "dom": 3931, "lines": 326, "math": 16, "ScriptDuration": 442, "LayoutDuration": 716, "RecalcStyleDuration": 53, "TaskDuration": 1431, "same_source": true}
+{"sample": "final2", "i": 0, "j": 1, "visible": 1825, "render": 497, "fonts": [[1708, 1814], [1709, 1818]], "long": [452, 185, 124, 56, 68, 66, 100], "doc_end": 1328, "dom": 3931, "lines": 326, "math": 16, "ScriptDuration": 406, "LayoutDuration": 67, "RecalcStyleDuration": 53, "TaskDuration": 713, "same_source": true}
+{"sample": "cold_old", "open_ms": 1797}
+{"sample": "cold_second", "open_ms": 1999}
+{"sample": "cold_third", "open_ms": 1814}
+{"sample": "cold_third", "open_ms": 2086}
+{"sample": "cold_second", "open_ms": 2115}
+{"sample": "cold_old", "open_ms": 1933}
+{"sample": "cold_third", "open_ms": 2077}
+{"sample": "cold_old", "open_ms": 2256}
+{"sample": "cold_second", "open_ms": 3081}
+{"sample": "interaction", "sections": 75, "jump": true, "selected": true, "found": true, "anchored": true}
