@@ -8,7 +8,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
-import { normalizeMathMarkdown } from "./math-markdown";
+import { normalizeMathMarkdown, normalizeMathWithLines } from "./math-markdown";
 import type { HastNode } from "./annotatable-text";
 
 export const remarkPlugins = [remarkGfm, remarkMath];
@@ -79,7 +79,27 @@ export const rehypePlugins: NonNullable<ComponentProps<typeof Markdown>["rehypeP
 ];
 
 export function markdownTree(text: string): HastNode {
+  return parseNormalized(normalizeMathMarkdown(text));
+}
+
+function parseNormalized(markdown: string): HastNode {
   const processor = unified().use(remarkParse).use(remarkGfm).use(remarkMath)
     .use(remarkRehype, { allowDangerousHtml: true }).use(rehypePlugins);
-  return processor.runSync(processor.parse(normalizeMathMarkdown(text)));
+  return processor.runSync(processor.parse(markdown));
+}
+
+// Only read-only projections share this tree. React's annotation plugins
+// still receive their own mutable nodes. Dropping the document frees the cache.
+function prepareMarkdown(text: string) {
+  const normalized = normalizeMathWithLines(text);
+  let tree: HastNode | undefined;
+  return { text, normalized, get tree() { return tree ??= parseNormalized(normalized.markdown); } };
+}
+const documents = new WeakMap<{ markdown: string }, ReturnType<typeof prepareMarkdown>>();
+export function sourceMarkdown(document: { markdown: string }) {
+  const cached = documents.get(document);
+  if (cached?.text === document.markdown) return cached;
+  const prepared = prepareMarkdown(document.markdown);
+  documents.set(document, prepared);
+  return prepared;
 }

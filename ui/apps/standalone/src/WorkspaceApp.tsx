@@ -76,6 +76,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   const [pickerSlot, setPickerSlot] = useState<HTMLDivElement | null>(null);
   const [readingFullscreen, setReadingFullscreen] = useState(false);
   const [managementTopics, setManagementTopics] = useState<readonly string[]>([]);
+  const [loadingManagement, setLoadingManagement] = useState(false);
   const [connectionError, setConnectionError] = useState("");
   const connectionLost = !!connectionError;
   const connectionHealth = useRef(0);
@@ -301,14 +302,19 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
     }, event => explanationListener.current?.(event));
     return () => { alive = false; unsubscribe?.(); window.removeEventListener("popstate", pop); requestVersion.current++; };
   }, [host, acceptView, isCurrentSelection, cancelEvidenceNavigation, markConnectionHealthy]);
+  // A current ReaderHost already includes task data in its reading snapshots.
+  // Keep the list fallback for older hosts and load topic labels for task details.
+  const needsLists = route === "/library" || (route === "/reading" && !!view &&
+    (taskDetails || view.taskInbox === undefined || view.taskBatches === undefined));
   useEffect(() => {
-    if (route !== "/settings" && !connectionLost) void refresh(route === "/library");
-  }, [route, view?.agent?.run?.status, libraryProgressKey, connectionLost, host]);
+    if (needsLists && !connectionLost) void refresh(route === "/library");
+  }, [needsLists, route, view?.agent?.run?.status, libraryProgressKey, connectionLost, host]);
   useEffect(() => {
+    if (route === "/reading" && !needsLists) return;
     if (!inbox.some(item => item.status === "processing") && !batches.some(b => b.executing || ["confirmed", "running"].includes(b.status))) return;
     const timer = window.setInterval(() => void refresh(), 1200);
     return () => window.clearInterval(timer);
-  }, [inbox, batches, host]);
+  }, [inbox, batches, host, needsLists, route]);
   useEffect(() => {
     if (!connectionLost && !view?.configuration?.busy && !(view?.workItems ?? []).some(item => ["running", "approval", "stopping", "processing", "confirmed", "pending", "generating"].includes(item.status))) return;
     let cancelled = false;
@@ -535,7 +541,8 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
     finally { locked.current = false; setBusy(""); }
   }
   const selectedTopic = topics.find(t => t.topicId === topic);
-  const managementBusy = !!busy || !!view?.configuration?.busy || active || batches.some(b => b.executing || ["confirmed", "running"].includes(b.status)) || Object.values(blogs).some(b => b.executing || b.runStatus === "running");
+  const uploadBatches = view?.taskBatches ?? batches;
+  const managementBusy = !!busy || !!view?.configuration?.busy || active || (route === "/reading" ? uploadBatches : batches).some(b => b.executing || ["confirmed", "running"].includes(b.status)) || Object.values(blogs).some(b => b.executing || b.runStatus === "running");
   const sortingReason = sortingDisabledReason({ managementBusy, query, statusFilter, libraryView, canManage: !!host.manageTopic });
   const unfiledCount = sources.filter(s => s.topicIds.length === 0).length;
   const statusFor = (source: LibrarySource) => sourceStatus(source, view?.preparations?.[source.sourceId], preparationHidden(source.sourceId));
@@ -546,8 +553,28 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
     [s.title, s.displayTitle, s.shortName].filter(Boolean).join(" ").toLowerCase().includes(query.toLowerCase()));
   const filtered = scoped.filter(s => matchesStatus(statusFor(s), statusFilter, blogs[s.sourceId]));
   if (selectedTopic) filtered.sort((a, b) => selectedTopic.sourceIds.indexOf(a.sourceId) - selectedTopic.sourceIds.indexOf(b.sourceId));
-  function openManagement(kind: "create" | "rename" | "delete" | "source", id?: string, title = "") {
-    const source = sources.find(s => s.sourceId === id);
+  async function openReadingManagement(id: string, title: string) {
+    if (!host.listSources || !host.listTopics) return openManagement("source", id, title);
+    const started = selection.current.generation;
+    const current = () => isCurrentSelection(started) && viewRef.current?.source.sourceId === id && routeFromLocation() === "/reading";
+    setLoadingManagement(true);
+    setRetryAction(null);
+    try {
+      const [list, groups] = await Promise.all([host.listSources(), host.listTopics()]);
+      if (!current()) return;
+      if (!list.ok) return setError(list.error.message);
+      if (!groups.ok) return setError(groups.error.message);
+      const source = list.value.find(item => item.sourceId === id);
+      if (!source) return setError("来源已移除，请刷新知识库。");
+      setTopics(groups.value);
+      openManagement("source", id, source.title, source);
+    } catch (e) {
+      if (current()) setError(String(e));
+    } finally {
+      setLoadingManagement(false);
+    }
+  }
+  function openManagement(kind: "create" | "rename" | "delete" | "source", id?: string, title = "", source = sources.find(s => s.sourceId === id)) {
     setManagement({ kind, id }); setManagementTitle(title);
     setReadingVersions(null); setReadingVersionsError("");
     setManagementDisplayTitle(source?.displayTitle || source?.title || title);
@@ -723,7 +750,6 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   const resumableStatuses: readonly IngestionItem["status"][] = ["retry_waiting", "failed", "commit_conflict", "topic_attachment_pending", "cancelled", "interrupted"];
   function continueInbox(item: IngestionItem) { if (host.continueIngestion) void ingest("继续", () => host.continueIngestion!(item.itemId, createReaderId())); }
   const work = (view?.workItems ?? []).filter(item => !item.dismissed && (item.kind !== "preparation" || !preparationHidden(item.targetId)));
-  const uploadBatches = view?.taskBatches ?? batches;
   const taskBatches = uploadBatches.filter(batch => !batch.dismissed).map(batch => ({ ...batch,
     items: batch.items.filter(item => !item.dismissed && item.status !== "completed" && item.status !== "deleted"),
   })).filter(batch => batch.items.length > 0);
@@ -763,7 +789,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
     if (item.kind === "progress" && host.cancelReadingProgress) await operate("停止补记", () => host.cancelReadingProgress!(item.targetId));
     if (item.kind === "blog") await cancelBlog(item.targetId);
     if (item.kind === "ingestion") {
-      const batch = batches.find(b => b.items.some(i => i.itemId === item.targetId));
+      const batch = uploadBatches.find(b => b.items.some(i => i.itemId === item.targetId));
       if (batch) await controlBatch(batch.batchId, "cancel-item", item.targetId);
       else if (host.cancelIngestion) await ingest("取消解析", () => host.cancelIngestion!(item.targetId));
     }
@@ -786,8 +812,8 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   }, [readingFullscreen]);
   useEffect(() => { if (route !== "/reading") setReadingFullscreen(false); }, [route]);
   const readingManagement = route === "/reading" && view?.source.sourceId && host.listReadingVersions && <div className={`workspace-reading-actions${readingFullscreen ? " reading-reset-fullscreen" : ""}`}>
-    <button type="button" className="workspace-task-toggle" disabled={!!busy}
-      onClick={() => openManagement("source", view.source.sourceId, view.source.title)}>管理来源</button>
+    <button type="button" className="workspace-task-toggle" disabled={!!busy || loadingManagement} aria-busy={loadingManagement}
+      onClick={() => void openReadingManagement(view.source.sourceId, view.source.title)}>管理来源</button>
   </div>;
   return <div className="workspace-app" data-route={route} data-nav-collapsed={navCollapsed} data-reading-fullscreen={route === "/reading" && readingFullscreen} style={{ "--reader-body-font": readingFontFamily(readingFont) } as CSSProperties}>
     <NavigationResize enabled={!navCollapsed && !(route === "/reading" && readingFullscreen)} />

@@ -41,6 +41,7 @@ export function FigureViewer({ request, figures, onClose }: { request: ViewerReq
   const dialog = useRef<HTMLDialogElement>(null), img = useRef<HTMLImageElement>(null);
   const backdrop = useRef<Animation | null>(null);
   const motion = useRef<Animation | null>(null), closing = useRef(false);
+  const [panel, setPanel] = useState(0);
   const [figure, setFigure] = useState(request.figure), [natural, setNatural] = useState(false);
   const reduced = () => document.documentElement.dataset.reducedMotion === "true" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   function finish() { dialog.current?.close(); onClose(); if (request.origin?.isConnected) request.origin.focus({ preventScroll: true }); }
@@ -70,11 +71,15 @@ export function FigureViewer({ request, figures, onClose }: { request: ViewerReq
   function navigate(direction: number) {
     if (closing.current) return;
     const next = figures[figures.findIndex(f => f.id === figure.id) + direction];
-    if (next) { motion.current?.cancel(); setFigure(next); setNatural(false); }
+    if (next) { motion.current?.cancel(); setPanel(0); setFigure(next); setNatural(false); }
   }
   return <dialog ref={dialog} className="reader-image-dialog" aria-label="图片放大" onCancel={e => { e.preventDefault(); close(); }} onClick={e => { if (e.target === dialog.current) close(); }} onKeyDown={e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); navigate(e.key === "ArrowLeft" ? -1 : 1); } }}>
-    <header><strong>{figure.label}</strong><button onClick={() => navigate(-1)} disabled={figures[0]?.id === figure.id}>上一张</button><button onClick={() => navigate(1)} disabled={figures.at(-1)?.id === figure.id}>下一张</button><button aria-pressed={natural} onClick={() => setNatural(!natural)}>{natural ? "适应窗口" : "原尺寸查看"}</button><button onClick={close}>关闭放大</button></header>
-    <div className="reader-image-viewport" data-natural={natural}><img ref={img} src={withAssetInstance(figure.src, instanceId)} alt={figure.caption || figure.label} /></div>
+    <header><strong>{figure.label}</strong>
+      {figure.panels && <select aria-label="查看整图或子图" value={panel} onChange={event => { setPanel(Number(event.target.value)); setNatural(false); }}>
+        <option value={0}>完整图</option>
+        {figure.panels.map((src, index) => <option key={src} value={index+1}>子图 {index+1}</option>)}
+      </select>}<button onClick={() => navigate(-1)} disabled={figures[0]?.id === figure.id}>上一张</button><button onClick={() => navigate(1)} disabled={figures.at(-1)?.id === figure.id}>下一张</button><button aria-pressed={natural} onClick={() => setNatural(!natural)}>{natural ? "适应窗口" : "原尺寸查看"}</button><button onClick={close}>关闭放大</button></header>
+    <div className="reader-image-viewport" data-natural={natural}><img ref={img} src={withAssetInstance(figure.panels?.[panel-1] ?? figure.full ?? figure.src, instanceId)} alt={figure.caption || figure.label} /></div>
     {figure.caption && <div className="reader-image-caption"><MarkdownContent text={figure.caption} sourceId={figure.sourceId} /></div>}
   </dialog>;
 }

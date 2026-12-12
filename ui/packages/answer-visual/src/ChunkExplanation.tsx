@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { validExplanationBlock } from "@focus/reader-contracts";
 import type { ExplanationBlock, ExplanationEvidenceEntry, ChunkExplanationRecord } from "@focus/reader-contracts";
+import { StaticFigure } from "./StaticFigure";
 import { FlowGraphSvg, LayersFigure, ScaleFigure, MatrixFigure, DecisionFigure } from "./VisualDiagrams";
 import "./explanation.css";
 
@@ -116,15 +117,17 @@ function IllustrativeNotice({
 }
 
 
-type Props = Pick<ChunkExplanationRecord, "blocks" | "evidenceIndex"> & { renderMarkdown: (markdown: string) => ReactNode };
+type Props = { inline?: boolean } & Pick<ChunkExplanationRecord, "blocks" | "evidenceIndex"> & { renderMarkdown: (markdown: string) => ReactNode };
 
-function Block({ block, evidenceIndex, renderMarkdown }: Omit<Props, "blocks"> & { block: ExplanationBlock }) {
+function Block({ block, evidenceIndex, renderMarkdown, inline }: Omit<Props, "blocks"> & { block: ExplanationBlock }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [activeNode, setActiveNode] = useState<string | null>(null);
   const toggle = (id: string) => setSelected(current => current === id ? null : id);
-  const chips = (ids: string[]) => <EvidenceChips ids={ids} index={evidenceIndex} selected={selected} onSelect={toggle} />;
+  const chips = (ids: string[]) => inline ? null : <EvidenceChips ids={ids} index={evidenceIndex} selected={selected} onSelect={toggle} />;
   function content() {
     switch (block.type) {
+      case "timeline": case "formula": case "sourceTable": case "sourceFigure":
+        return <StaticFigure block={block} index={evidenceIndex} markdown={renderMarkdown} chips={chips} />;
       case "text": return <>{renderMarkdown(normalizeDisplayMath(block.markdown))}{chips(block.evidence)}</>;
       case "flowgraph": return <>
         <FlowGraphSvg block={block} activeNodeId={activeNode} onSelectNode={node => {
@@ -144,7 +147,7 @@ function Block({ block, evidenceIndex, renderMarkdown }: Omit<Props, "blocks"> &
     <IllustrativeNotice illustrative={block.illustrative} assumptions={block.assumptions} />
     {content()}
     {"caveat" in block && block.caveat && <p className="ce-caveat">{block.caveat}</p>}
-    {selected && evidenceIndex[selected] && <EvidenceQuote id={selected} entry={evidenceIndex[selected]} onClose={() => {
+    {!inline && selected && evidenceIndex[selected] && <EvidenceQuote id={selected} entry={evidenceIndex[selected]} onClose={() => {
       setSelected(null); setActiveNode(null);
     }} />}
   </section>;

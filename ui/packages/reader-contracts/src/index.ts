@@ -95,6 +95,7 @@ export interface VisualDisplayReport {
 
 export interface ReaderMessage {
   visual?: unknown;
+  illustrations?: readonly {after:string; revision:string; block: import("./chunk-explanation").ExplanationBlock}[];
   evidence?: readonly ValidatedAnswerEvidence[];
   answerRevision?: string;
   discussionId?: string | null;
@@ -278,6 +279,7 @@ export interface ReadingWindow {
   source: ReaderSource;
   /** Images bound to the current Source, including figures in unread Chunks. */
   figures?: readonly ReaderImage[];
+  figureGroups?: readonly { number: string; caption: string; members: readonly string[]; preview: string; full: string }[];
   current: ReaderChunk | null;
   /** Complete ordered Reading Chunks before `current`; the Reader UI does not cache a second history. */
   history: readonly ReaderChunk[];

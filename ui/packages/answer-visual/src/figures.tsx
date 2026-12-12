@@ -52,15 +52,21 @@ export function ChartFigure({
   const y = (n: number) => 104 - 88 * ((n - low) / range);
   const ticks = [...new Set([low, 0, high])];
   const tickLabel = (v: number) => Math.abs(v) >= 10000 || (v !== 0 && Math.abs(v) < 0.01) ? v.toExponential(1) : String(Number(v.toPrecision(4)));
-  const slot = 246 / labels.length;
-  const x = (i: number) => 60 + slot * (i + 0.5);
+  const samples = labels.map(label => label.match(/^([^0-9]*)([0-9]+(?:\.[0-9]+)?)([^0-9]*)$/));
+  const numeric = samples.every(m => m && m[1] === samples[0]?.[1] && m[3] === samples[0]?.[3]);
+  const domain = numeric ? samples.map(m => Number(m![2])) : labels.map((_, i) => i);
+  const min = Math.min(...domain), max = Math.max(...domain);
+  const x = (i: number) => 63 + 226 * ((domain[i] - min) / (max - min || 1));
+  const bar = block.chartType === "bar";
+  const zero = -low / range * 100;
+  const multi = block.series.length > 1;
   return (
     <figure>
       <figcaption>{block.title}</figcaption>
       <p>
         {block.condition} · {first.metric} ({first.unit})
       </p>
-      {graph && (
+      {graph && !bar && (
         <>
           <ul className="visual-legend">
             {block.series.map((s, i) => (
@@ -89,19 +95,6 @@ export function ChartFigure({
                 }
                 const cy = y(Number(point.value)),
                   cx = x(i);
-                if (block.chartType === "bar") {
-                  const width = (slot * 0.76) / block.series.length;
-                  return (
-                    <rect
-                      key={j + ":" + i}
-                      x={cx - slot * 0.38 + width * j}
-                      width={width * 0.94}
-                      y={Math.min(cy, y(0))}
-                      height={Math.abs(cy - y(0))}
-                      fill={colors[j]}
-                    />
-                  );
-                }
                 const from = previous;
                 previous = { x: cx, y: cy };
                 return (
@@ -122,19 +115,20 @@ export function ChartFigure({
               });
             })}
             {labels.map((label, i) => (
+              domain.some((d,j) => j !== i && Math.abs(x(j)-x(i)) < (numeric && samples[i]![2].length <= 2 && samples[j]![2].length <= 2 ? 18 : 28) && (d < domain[i] || d === domain[i] && j < i)) ? null :
               <text key={label} x={x(i)} y="121" textAnchor="middle">
-                {i + 1}
+                {numeric ? samples[i]![2] : i + 1}
               </text>
             ))}
           </svg>
         </>
       )}
-      <table aria-label={block.title}>
+      <table className={bar && graph ? "visual-chart visual-bars" : undefined} aria-label={block.title}>
         <thead>
           <tr>
             {[
               zh ? "方法" : "Method",
-              zh ? "系列" : "Series",
+              ...(multi ? [zh ? "系列" : "Series"] : []),
               first.metric + " (" + first.unit + ")",
               zh ? "依据" : "Evidence",
             ].map((h, i) => (
@@ -149,11 +143,16 @@ export function ChartFigure({
             series.points.map((point) => (
               <tr key={JSON.stringify([series.name, point.method])}>
                 <th scope="row">
-                  {graph && labels.indexOf(point.method) + 1 + ". "}
+                  {graph && (!bar && !numeric || point.method.length > 40) && labels.indexOf(point.method) + 1 + ". "}
                   {point.method}
                 </th>
-                <td>{series.name}</td>
-                <td>{point.value ?? "—"}</td>
+                {multi && <td>{series.name}</td>}
+                <td className="visual-reading"><span>{point.value ?? "—"}</span>
+                  {bar && graph && point.value !== null && <i aria-hidden="true" style={{
+                    left: Math.min(zero, (Number(point.value)-low)/range*100)+"%",
+                    width: Math.abs(Number(point.value))/range*100+"%",
+                    background: colors[block.series.indexOf(series)%colors.length]
+                  }} />}</td>
                 <td>
                   <Citation id={point.evidenceId} evidenceNumbers={evidenceNumbers} onEvidence={onEvidence} />
                 </td>

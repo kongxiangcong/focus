@@ -25,10 +25,15 @@ export function App() {
   useEffect(() => {
     if (!binding?.workspace || expired) return;
     let alive = true;
+    let pending = false;
     const instance = binding.workspace.instanceId;
-    const timer = window.setInterval(() => { void workspaceRequest('/reader/workspace').then(next => {
-      if (alive && next.workspace?.instanceId !== instance) setExpired(true);
-    }).catch(() => {}); }, 1000);
+    const timer = window.setInterval(() => {
+      if (pending) return;
+      pending = true;
+      void workspaceRequest('/reader/workspace').then(next => {
+        if (alive && next.workspace?.instanceId !== instance) setExpired(true);
+      }).catch(() => {}).finally(() => { pending = false; });
+    }, 1000);
     return () => { alive = false; clearInterval(timer); };
   }, [binding?.workspace?.instanceId, expired]);
   useEffect(() => {

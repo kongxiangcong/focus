@@ -13,6 +13,7 @@ import { useNoteFeedback } from "./annotations/useNoteFeedback";
 import { FoldedChunkNotes } from "./annotations/FoldedChunkNotes";
 import { SourceNotesPanel } from "./SourceNotesPanel";
 import { clearAnnotationDrafts } from "./annotation-draft-reset";
+import { FigureGroupContext, useFigureGroups } from "./figure-groups";
 import { AssetInstanceContext } from "./asset-context";
 import { PanelLeft, Pin, Expand, Collapse, ArrowRight, ArrowUp, StopSquare, ChevronDown, Widen, Close } from "./ReaderIcons";
 import { createReaderId, cursorReceipt, type ReaderChunk, type ReaderAttachment, type ReaderHost, type ReadingWindow,
@@ -34,7 +35,7 @@ import { ArticleStructure } from "./ArticleStructure";
 import { ReaderConfirmation, type ReaderConfirmationInput } from "./ReaderConfirmation";
 import { canDismissReaderLayer } from "./reader-keyboard";
 import "./article-structure.css";
-import { chunkFigures, figureChunk, extractFigures, figureNumber, imageIdentity, mergeFigures, type Figure } from "./figures";
+import { groupedFigures, chunkFigures, figureChunk, extractFigures, figureNumber, imageIdentity, mergeFigures, type Figure } from "./figures";
 
 type DraftReference = ReaderChunk & { excerpt?: string };
 type Upload = { id: string; file: File; state: "uploading" | "ready" | "failed"; attachment?: ReaderAttachment; error?: string };
@@ -360,23 +361,24 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
     evidenceNavigation.start({ destination: "answer", sourceId, discussionId, bundleVersion: sourceBundleVersion,
       sourceGeneration, selectionGeneration: readingSession?.generation, messageId: item.messageId, evidenceId: item.evidenceId });
   };
-  const { allFigures, sourceFigures } = useMemo(() => {
+  const figureGroups = useFigureGroups(view);
+  const { sourceFigures } = useMemo(() => {
     const protectedImages = new Set(chunks.flatMap(c => [...extractFigures(c.sourceMarkdown, c.sourceId).protectedIds]));
     const allFigures = mergeFigures(sourceId, (view?.figures ?? []).filter(f => !protectedImages.has(imageIdentity(f.src, sourceId))),
       ...chunks.filter(c => c.sourceId === sourceId).map(c => chunkFigures(c, figureLanguages[chunkKey(c)] ?? false)));
     // Current-language captions override the original catalogue for loaded Chunks.
     const localized = new Map(chunks.filter(c => c.sourceId === sourceId).flatMap(c => chunkFigures(c, figureLanguages[chunkKey(c)] ?? false)).map(f => [f.id, f]));
-    const sourceFigures = allFigures.map(f => {
+    const sourceFigures = groupedFigures(allFigures.map(f => {
       const local = localized.get(f.id);
       return local && (local.bodyCaption || figureNumber.test(local.caption) || !f.caption) ? { ...f, caption: local.caption, label: local.label } : f;
-    }).sort((a, b) => {
+    }), figureGroups.byImage).sort((a, b) => {
       const aNumber = a.label.match(figureNumber)?.[1];
       const bNumber = b.label.match(figureNumber)?.[1];
       if (!aNumber || !bNumber) return aNumber ? -1 : bNumber ? 1 : 0;
       return aNumber.localeCompare(bNumber, undefined, { numeric: true });
     });
-    return { allFigures, sourceFigures };
-  }, [chunks, sourceId, view?.figures, figureLanguages]);
+    return { sourceFigures };
+  }, [chunks, sourceId, view?.figures, figureLanguages, figureGroups]);
   const ordered = view?.timeline ?? [
     ...(view?.status === "completed" && !view.sessionFresh ? view.history.map(chunk => ({ kind: "reading" as const, chunk })) : displayed ? [{ kind: "reading" as const, chunk: displayed }] : []),
     ...(view?.conversation ?? []).map(message => ({ kind: "message" as const, messageId: message.messageId })),
@@ -768,7 +770,7 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
   });
-  return <AssetInstanceContext.Provider value={view?.workspace?.instanceId}><div ref={layout} data-reading-measure={measure} data-notes-layout={notesLayout} data-anno-rail={Object.values(stackedRails).some(Boolean) ? "stacked" : undefined} data-reading-narrow={readingWidth < 600} data-structure-open={showStructure} onKeyDown={event => {
+  return <FigureGroupContext.Provider value={figureGroups}><AssetInstanceContext.Provider value={view?.workspace?.instanceId}><div ref={layout} data-reading-measure={measure} data-notes-layout={notesLayout} data-anno-rail={Object.values(stackedRails).some(Boolean) ? "stacked" : undefined} data-reading-narrow={readingWidth < 600} data-structure-open={showStructure} onKeyDown={event => {
     if (canDismissReaderLayer(event.nativeEvent) && dismissReadingLayer()) event.stopPropagation();
   }} data-materials-open={mist && materialsOpen && !showStructure} data-side-open={!!sideMode && !showStructure} className={`focus-reader reader-split${mist ? " focus-mist" : ""}`} data-font-size={fontSize} data-large-text={largeText || fontSize === "large" || fontSize === "extra"} data-composer-collapsed={collapsed}
     style={{ "--reader-column": `calc(${readingMeasures.find(m => m.id === measure)!.characters} * var(--reader-reading-size))`, "--reader-notes-width": `${readingLayout.noteWidth}px`, "--reader-notes-gap": `${readingLayout.noteGap}px`, "--reader-notes-max-height": readingHeight ? `${Math.max(80, readingHeight - 28)}px` : "60dvh", "--reader-available-width": availableWidth ? `${availableWidth}px` : "100%", "--reader-shift": `${readerShift}px`, "--reader-reading-size": `${readingFontSizes[fontSize]}px`, "--reader-text-share": `${textShare}fr`, "--reader-side-share": `${100 - textShare}fr` } as CSSProperties}>
@@ -898,7 +900,7 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
         </section>}
         {paragraphGroups.map(group => {
           const folded = !!group.chunk && discussionFolds.collapsed(foldKey(group.id));
-          const discussionId = `discussion-${encodeURIComponent(foldKey(group.id))}`;
+          const disclosureId = `discussion-${encodeURIComponent(foldKey(group.id))}`;
           const generating = active && group.indexes.some(index => entries[index].kind === "message" && entries[index].messageId === view?.conversation.at(-1)?.messageId);
           const groupIndex = readingGroups.findIndex(item => item.id === group.id);
           const state = group.id === lens.activeId ? "focus" : Math.abs(groupIndex - lensIndex) === 1 ? "near" : "far";
@@ -907,13 +909,13 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
             data-state={mist && group.chunk ? state : undefined} data-review={mist && group.id === lens.activeId && lensReview}>
           {([false, true] as const).filter(discussion => !discussion || group.indexes.some(index => entries[index].kind === "message")).map(discussion => <div key={String(discussion)} className={discussion ? "reading-group-discussion" : "reading-group-passage"}>
           {discussion && group.chunk && <div className="reading-discussion-divider"><button type="button"
-            aria-expanded={!folded} aria-controls={discussionId} onClick={event => {
+            aria-expanded={!folded} aria-controls={disclosureId} onClick={event => {
               follow.current = false;
               scrolling.controller.current?.holdDisclosure(event.currentTarget);
               event.currentTarget.focus({ preventScroll: true });
               discussionFolds.setCollapsed(foldKey(group.id), !folded);
             }}>{folded ? "展开讨论" : "收起讨论"}{generating && <span> · 生成中</span>}</button></div>}
-          <div id={discussion ? discussionId : undefined} hidden={discussion && folded} className={discussion ? undefined : "reading-group-source"}>
+          <div id={discussion ? disclosureId : undefined} hidden={discussion && folded} className={discussion ? undefined : "reading-group-source"}>
           {group.indexes.filter(index => (entries[index].kind === "message") === discussion).map(index => {
           const e = entries[index];
           const message = e.kind === "message" ? view?.conversation.find(m => m.messageId === e.messageId) : null;
@@ -927,7 +929,7 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
             afterBody={finishGroup?.id === group.id && completion.inline &&
               <button type="button" className="focus-finish-chunk" disabled={finishPaused} onClick={finish}>读完</button>}
             pending={annotations.pending?.groupId === group.id ? annotations.pending : null} fresh={annotations.fresh} onMarks={annotations.onMarks(group.id)}
-            onReference={referenceChunk} onFigure={showFigure} onZoom={(figure, origin) => setViewer({ figure, origin })} onLanguage={(chunk, original) => preserveReading(() => setFigureLanguages(old => ({ ...old, [chunkKey(chunk)]: original })))} /> : message ? <ReaderConversation messages={[message]} discussionId={discussionId} hideEvidence={resettingDiscussion} onEvidence={evidenceNavigation ? openEvidenceAnswer : undefined} chunks={chunks} figures={view?.figures} figureSourceId={sourceId} sourceFigures={sourceFigures} onFigure={showFigure} onZoom={(figure, origin) => setViewer({ figure, origin })} streaming={active && message.messageId === view?.conversation.at(-1)?.messageId}
+            onReference={referenceChunk} onFigure={showFigure} onZoom={(figure, origin) => setViewer({ figure, origin })} onLanguage={(chunk, original) => preserveReading(() => setFigureLanguages(old => ({ ...old, [chunkKey(chunk)]: original })))} /> : message ? <ReaderConversation visualHost={view?.answerVisualsEnabled && visible && !folded ? host : undefined} visualBundle={sourceBundleVersion ?? undefined} messages={[message]} discussionId={discussionId} hideEvidence={resettingDiscussion} onEvidence={evidenceNavigation ? openEvidenceAnswer : undefined} chunks={chunks} figures={view?.figures} figureSourceId={sourceId} sourceFigures={sourceFigures} onFigure={showFigure} onZoom={(figure, origin) => setViewer({ figure, origin })} streaming={active && message.messageId === view?.conversation.at(-1)?.messageId}
             onJump={jumpReference} onHighlight={highlight} onClearHighlight={() => { if (!highlightTimer.current) clearHighlight(); }} onSaveNote={(reply, chunk) => send(`请把下面的回答记下来：\n\n${reply.content}`, false, false, chunk ?? null)} /> : null;
           const identity = eventKeys[index];
           return <TimelineEvent key={`${eventScope}:${identity}`} identity={identity} current={index === focusedIndex} fresh={committedEvents.current?.scope === eventScope && !committedEvents.current.ids.has(identity)} streaming={!folded && active && message?.role === "assistant" && message.messageId === view?.conversation.at(-1)?.messageId}>{content}</TimelineEvent>;
@@ -1058,7 +1060,7 @@ function LegacyFocusReader({ host, appearance = "conversation", fontSize = "stan
       {renderedPanel === "settings" && <label><input type="checkbox" checked={largeText} onChange={e => setLargeText(e.target.checked)} /> 使用较大正文字号</label>}
     </dialog>
     {confirmation && <ReaderConfirmation input={confirmation} onClose={() => setConfirmation(null)} />}
-  </div></AssetInstanceContext.Provider>;
+  </div></AssetInstanceContext.Provider></FigureGroupContext.Provider>;
 }
 
 export function FocusReader(props: FocusReaderProps) {

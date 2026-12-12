@@ -69,3 +69,13 @@
   height: 0.7em;
   margin-inline-end: 0.4em;
 }
+
+.answer-figures { font:var(--reader-ui-size)/1.55 var(--reader-ui); font-variant-numeric:tabular-nums; }
+.answer-figures figure p,.answer-figures small {color:var(--reader-ink-2)}
+.answer-figures table :is(th,td):last-child {width:3.5em;text-align:end}
+.answer-figures table :is(th,td) {vertical-align:middle; padding:.6em .25em;border-color:color-mix(in srgb,var(--reader-line) 50%,transparent)}
+.answer-figures .visual-reading {position:relative;text-align:end;padding-bottom:1em}
+.visual-reading i {position:absolute;height:.42em;bottom:.3em;border-radius:2px}
+.answer-figures figure button.visual-citation {min-inline-size:0;min-block-size:0;color:var(--reader-accent-ink);text-decoration:none}
+.answer-figures .visual-flow {max-width:20rem;margin:auto}
+.answer-figures .visual-flow + ol {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}

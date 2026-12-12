@@ -901,6 +901,23 @@ it("restores a preparation card and reports persistence failure if dismiss could
   expect(screen.getByText("准备超时", { exact: true })).toBeVisible();
 });
 
+it("uses snapshot tasks on direct reading and loads current metadata before editing", async () => {
+  history.replaceState(null, "", "/reading");
+  const source = { sourceId: "a-paper", title: "Old title", topicId: null };
+  const { host } = setup([], { ...empty, source, taskInbox: [], taskBatches: [] }, {
+    listReadingVersions: async () => readerSuccess([]),
+    getSourceDocument: async () => readerSuccess({ ...source, bundleVersion: "v1", markdown: "Read directly.", lineCount: 1 }),
+  });
+  const manage = await screen.findByRole("button", { name: "管理来源" });
+  for (const list of [host.listSources, host.listTopics, host.listInbox, host.listBatches]) expect(list).not.toHaveBeenCalled();
+  fireEvent.click(manage);
+  const dialog = await screen.findByRole("dialog", { name: "管理来源" });
+  expect(within(dialog).getByLabelText("来源原题")).toHaveValue("A Paper");
+  expect(within(dialog).getByLabelText("编译")).toBeChecked();
+  expect(host.listSources).toHaveBeenCalledTimes(1);
+  expect(host.listInbox).not.toHaveBeenCalled();
+});
+
 it("hides top chrome in reading fullscreen and restores it from the exit control", async () => {
   history.replaceState(null, "", "/reading");
   setup();

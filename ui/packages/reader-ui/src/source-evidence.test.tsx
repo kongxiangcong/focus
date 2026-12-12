@@ -4,6 +4,7 @@ import type { ReadingDocument, ValidatedAnswerEvidence } from "@focus/reader-con
 import { projectEvidence } from "./source-evidence";
 import { locatePaperEvidence } from "./paper-evidence";
 import { MarkdownContent } from "./MarkdownContent";
+import { sourceMarkdown } from "./markdown-pipeline";
 import { citedMarkdown, messageEvidence } from "./source-evidence";
 
 const document: ReadingDocument = { sourceId: "paper", bundleVersion: "v1", title: "Paper", markdown: "# Paper\n\nAn alias keeps order.\n\nAn alias keeps order.\n\n| Value |\n| --- |\n| 42 |", lineCount: 9 };
@@ -21,6 +22,19 @@ it("locates a repaired Segment by its original quotation after Plan resplit and 
   expect(locatePaperEvidence(otherBundle, projectEvidence(otherBundle, [evidence])[0]).segmentIds).toEqual([]);
 });
 describe("source evidence rendering boundary", () => {
+  it("isolates mutable decorations from the sanitized, typeset source", () => {
+    const doc = { ...document, markdown: document.markdown + '\n\n$x^2$ <img src="bad" onerror="evil()"> [link](javascript:evil)', lineCount: 11 };
+    const tree = sourceMarkdown(doc).tree;
+    const before = JSON.stringify(tree);
+    const { container, rerender } = render(<MarkdownContent text={doc.markdown} sourceEvidence={{ document: doc, evidence: [evidence] }} />);
+    expect(container.querySelectorAll("mark.source-evidence")).toHaveLength(1);
+    expect(container.querySelector(".katex")).toBeTruthy();
+    expect(container.querySelector('[onerror], [href^="javascript:"]')).toBeNull();
+    rerender(<MarkdownContent text={doc.markdown} sourceEvidence={{ document: doc, evidence: [] }} />);
+    expect(container.querySelector("mark.source-evidence")).toBeNull();
+    expect(sourceMarkdown(doc).tree).toBe(tree);
+    expect(JSON.stringify(tree)).toBe(before);
+  });
   it("uses source lines to disambiguate identical visible sentences", () => {
     const result = projectEvidence(document, [evidence]);
     expect(result[0].kind).toBe("exact");

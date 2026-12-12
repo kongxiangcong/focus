@@ -1,4 +1,5 @@
 import { forwardRef, memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { inlineFigures } from "./InlineFigures";
 import { AnswerVisual, type AnswerVisualScope } from "@focus/answer-visual";
 import { createReaderId, type ReaderHost, type ReaderHostResult, type ReaderMessage, type ReadingDocument, type ReadingOpening, type ReadingWindow, type SourceTextSelectionInput } from "@focus/reader-contracts";
 import { useEvidenceNavigation, type EvidenceNavigation, type EvidenceNavigationIntent } from "./evidence-navigation";
@@ -16,6 +17,8 @@ import type { RenderMark } from "./rehype-annotations";
 import { captureSourceText, captureTranslatedText, chunkNoteLinks, documentNoteMarks, sharedDocumentNotes } from "./selected-source-note";
 import { readingFontSizes } from "./typography";
 import { AgentControls } from "./AgentControls";
+import { FigureGroupContext, useFigureGroups } from "./figure-groups";
+import { FigureViewer, type ViewerRequest } from "./FigurePanel";
 import { AssetInstanceContext } from "./asset-context";
 import { ArrowUp, Close, Collapse, Expand, ListOutline, Pin, StopSquare } from "./ReaderIcons";
 import { canDismissReaderLayer } from "./reader-keyboard";
@@ -91,6 +94,9 @@ export function ConversationReader({ host, visible = true, fontSize = "standard"
   const [localView, setView] = useState<ReadingWindow | null>(null), [error, setError] = useState("");
   const managed = !!readingSession;
   const view = readingSession ? readingSession.view : localView;
+  const groups = useFigureGroups(view);
+  const [zoom, setZoom] = useState<ViewerRequest | null>(null);
+  const figureContext = useMemo(() => ({ ...groups, zoom: (figure: ViewerRequest["figure"], origin: HTMLElement) => setZoom({figure, origin}) }), [groups]);
   const acceptView = useCallback((next: ReadingWindow) => setView(previous => previous && previous.workspace?.instanceId === next.workspace?.instanceId && (previous.revision ?? 0) > (next.revision ?? 0) ? previous : next), []);
   useEffect(() => {
     if (managed) return;
@@ -102,7 +108,9 @@ export function ConversationReader({ host, visible = true, fontSize = "standard"
   }, [host, acceptView, managed]);
   if (!view) return <div className="conversation-reader" role="status" hidden={!visible}>{error || "加载中…"}</div>;
   if (!view.source.sourceId) return <div className="conversation-reader" hidden={!visible} />;
-  return <AssetInstanceContext.Provider value={view.workspace?.instanceId}><ReadingSurface key={`${view.workspace?.instanceId}:${view.source.sourceId}:${view.sourceBundleVersion ?? ""}:${view.readingVersion ?? "legacy"}:${view.sourceGeneration ?? view.resetVersion ?? 0}:${readingSession?.generation ?? 0}`} {...fullscreenControls} host={host} view={view} setView={acceptView} readingSession={readingSession} evidenceNavigation={evidenceNavigation} approvalManaged={approvalManaged} visible={visible} fontSize={fontSize} /></AssetInstanceContext.Provider>;
+  return <AssetInstanceContext.Provider value={view.workspace?.instanceId}><FigureGroupContext.Provider value={figureContext}><ReadingSurface key={`${view.workspace?.instanceId}:${view.source.sourceId}:${view.sourceBundleVersion ?? ""}:${view.readingVersion ?? "legacy"}:${view.sourceGeneration ?? view.resetVersion ?? 0}:${readingSession?.generation ?? 0}`} {...fullscreenControls} host={host} view={view} setView={acceptView} readingSession={readingSession} evidenceNavigation={evidenceNavigation} approvalManaged={approvalManaged} visible={visible} fontSize={fontSize} />
+    {zoom && groups.byImage.get(zoom.figure.id) === zoom.figure && <FigureViewer request={zoom} figures={[zoom.figure]} onClose={() => setZoom(null)} />}
+  </FigureGroupContext.Provider></AssetInstanceContext.Provider>;
 }
 
 interface ComposerHandle {
@@ -215,6 +223,7 @@ const ConversationMessage = memo(function ConversationMessage({
   >
     <MarkdownContent
       text={markdown}
+      inserts={visualScope && inlineFigures(message,visualScope.sourceId,visualScope.bundleVersion,visualScope.discussionId)}
       activeCitation={activeCitation}
       onCitation={message.role === "assistant" ? handleCitation : undefined}
     />
@@ -1134,7 +1143,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
                   evidenceNumbers={message.visual ? Object.fromEntries(refs.filter(r => r.bundleVersion === document?.bundleVersion
                     && r.relation === "supports").map(r => [r.evidenceId, r.displayNumber])) : undefined}
                   visualScope={visible && (wide || mobile === "chat") && !resettingDiscussion && view.answerVisualsEnabled && document && view.discussionId
-                    && message.visual && message.sourceId === sourceId && message.discussionId === view.discussionId
+                    && (message.visual || message.illustrations) && message.sourceId === sourceId && message.discussionId === view.discussionId
                     && message.answerRevision && refs.length ? { sourceId, bundleVersion: document.bundleVersion,
                       discussionId: view.discussionId, messageId: message.messageId, answerRevision: message.answerRevision } : undefined}
                   isSelected={selected?.messageId === message.messageId}

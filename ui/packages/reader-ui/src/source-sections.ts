@@ -1,15 +1,14 @@
 import type { ReadingDocument, ReadingSection } from "@focus/reader-contracts";
 import { hastAnnotatableText, type HastNode } from "./annotatable-text";
-import { markdownTree } from "./markdown-pipeline";
-import { normalizeMathWithLines } from "./math-markdown";
+import { sourceMarkdown } from "./markdown-pipeline";
 import type { SourceLines, SourcePosition } from "./source-position";
 
 type Heading = { level: number; title: string; lines: SourceLines };
 type Positioned = HastNode & { position?: { start: { line: number }; end: { line: number } } };
 
-function headings(markdown: string): Heading[] {
-  const { lines } = normalizeMathWithLines(markdown);
-  return (markdownTree(markdown).children ?? []).flatMap((node: Positioned) => {
+function headings(document: { markdown: string }): Heading[] {
+  const { normalized: { lines }, tree } = sourceMarkdown(document);
+  return (tree.children ?? []).flatMap((node: Positioned) => {
     const level = /^h([1-6])$/.exec(node.tagName ?? "");
     const position = node.position;
     if (!level || !position) return [];
@@ -53,7 +52,7 @@ export function sourceSections(document: ReadingDocument | null) {
   const byId = new Map<string, DirectorySection>();
   if (!document) return { roots, order, byId };
 
-  const renderedHeadings = headings(document.markdown);
+  const renderedHeadings = headings(document);
   const headingByLine = new Map(renderedHeadings.map(heading => [heading.lines[0], heading]));
   const sections = document.sections ?? markdownSections(renderedHeadings);
   const first = sections[0];
@@ -84,7 +83,7 @@ export function sourceSections(document: ReadingDocument | null) {
     let translatedHeading = false;
     if (block && segment && segment.sourceOffsets[0] === block.offsets[0] && segment.sourceOffsets[1] === block.offsets[1] &&
       segment.sourceLines[0] === lines[0] && segment.sourceLines[1] === lines[1]) {
-      const candidates = headings(segment.text);
+      const candidates = headings({ markdown: segment.text });
       translatedHeading = candidates.length === 1 && candidates[0].level === section.level && candidates[0].lines[0] === 1;
       if (translatedHeading && segment.granularity === "block") translated = candidates[0].title;
     }

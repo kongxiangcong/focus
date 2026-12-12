@@ -1,7 +1,6 @@
 import type { ReaderMessage, ReadingDocument, ValidatedAnswerEvidence } from "@focus/reader-contracts";
 import { hastTextNodes, type HastNode } from "./annotatable-text";
-import { normalizeMathWithLines } from "./math-markdown";
-import { markdownTree } from "./markdown-pipeline";
+import { sourceMarkdown } from "./markdown-pipeline";
 import type { ChunkNoteLink } from "./selected-source-note";
 
 export function messageEvidence(message: ReaderMessage, scope: { sourceId: string }, discussionId?: string | null) {
@@ -80,10 +79,10 @@ export function evidenceBySourceBlock(document: ReadingDocument, evidence: reado
   return byBlock;
 }
 
-function renderedSource(tree: HastNode, markdown: string) {
+function renderedSource(tree: HastNode, document: ReadingDocument) {
   const lines = new Map<HastNode, readonly [number, number]>();
   const offsets = new Map<HastNode, readonly [number, number]>();
-  const normalized = normalizeMathWithLines(markdown);
+  const { normalized } = sourceMarkdown(document);
   const canonical = normalized.lines;
   function visit(node: Positioned, inherited?: readonly [number, number], bounds?: readonly [number, number] | null) {
     const position = node.position;
@@ -117,7 +116,7 @@ function renderedSource(tree: HastNode, markdown: string) {
 function resolve(tree: HastNode, document: ReadingDocument, evidence: readonly ValidatedAnswerEvidence[]): EvidenceProjection[] {
   if (!evidence.length) return [];
   const original = document.markdown;
-  const { lines, offsets, normalized, matches } = renderedSource(tree, original);
+  const { lines, offsets, normalized, matches } = renderedSource(tree, document);
   const locate = canonicalQuoteLocator(document);
   return evidence.map(e => {
     const no = { evidence: e, kind: "unavailable" as const };
@@ -153,14 +152,8 @@ function resolve(tree: HastNode, document: ReadingDocument, evidence: readonly V
   });
 }
 
-let cached: { markdown: string; tree: HastNode } | undefined;
-function originalTree(markdown: string) {
-  if (cached?.markdown !== markdown) cached = { markdown, tree: markdownTree(markdown) };
-  return cached.tree;
-}
-
 export function projectEvidence(document: ReadingDocument, evidence: readonly ValidatedAnswerEvidence[]) {
-  return evidence.length ? resolve(originalTree(document.markdown), document, evidence) : [];
+  return evidence.length ? resolve(sourceMarkdown(document).tree, document, evidence) : [];
 }
 
 export function projectSourceAnnotation(document: ReadingDocument, annotation: {
@@ -168,7 +161,7 @@ export function projectSourceAnnotation(document: ReadingDocument, annotation: {
 }) {
   if (annotation.bundle !== document.bundleVersion) return;
   const { quote, lines } = annotation;
-  const { text, matches } = renderedSource(originalTree(document.markdown), document.markdown);
+  const { text, matches } = renderedSource(sourceMarkdown(document).tree, document);
   let range: { start: number; end: number } | undefined;
   for (const { at } of matches(quote.exact, lines)) {
     const end = at + quote.exact.length;
@@ -184,7 +177,7 @@ export function rehypeSourceEvidence(options: { document: ReadingDocument; evide
   return (tree: HastNode) => {
     const projections = resolve(tree, options.document, options.evidence);
     const exact = projections.filter(p => p.kind === "exact");
-    const nodes = hastTextNodes(tree);
+    const nodes = exact.length ? hastTextNodes(tree) : [];
     for (const { node, parent, start } of nodes) {
       const value = node.value ?? "";
       const cuts = new Set([0, value.length]);
@@ -209,7 +202,7 @@ export function rehypeSourceEvidence(options: { document: ReadingDocument; evide
       if (typeof marked === "string") marked.split(" ").forEach(id => ids.add(id));
       node.children?.forEach(child => findMarkedEvidence(child, ids));
     }
-    const canonical = normalizeMathWithLines(options.document.markdown).lines;
+    const canonical = sourceMarkdown(options.document).normalized.lines;
     const starts = [0];
     for (const line of options.document.markdown.replace(/\r\n?/g, "\n").split("\n")) {
       starts.push(starts[starts.length - 1] + codePointLength(line) + 1);

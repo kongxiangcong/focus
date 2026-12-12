@@ -19,6 +19,26 @@ beforeEach(() => {
   HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
 });
 afterEach(cleanup);
+it('shows one preview per group and requests only the selected full figure or panel', async () => {
+  const version = "a".repeat(64);
+  const members = ["images/image-001.jpg", "images/image-002.jpg"];
+  const group = { members, caption: "Figure 13. Grid", number: "13", preview: "/reader/figures/small.jpg", full: "/reader/figures/full.jpg" };
+  const current = { ...chunk, translation: null, bundleVersion: version, images: [],
+    sourceMarkdown: members.map(path => "![](" + path + ")").join("\n\n") + "\n" + group.caption };
+  const view = { ...window, current, sourceBundleVersion: version, figures: [], figureGroups: [group] };
+  const host: ReaderHost = { getReadingWindow: async () => readerSuccess(view), continueReading: vi.fn(), sendMessage: vi.fn() };
+  render(<FocusReader host={host} appearance="mist" />);
+  const button = await screen.findByRole("button", {name:"放大图 13"});
+  expect(document.querySelectorAll(".reader-thumbnail img")).toHaveLength(1);
+  expect(button.querySelector("img")).toHaveAttribute("src", group.preview);
+  expect(document.querySelector("img[src*='image-'], img[src*='full.jpg']")).toBeNull();
+  fireEvent.click(button);
+  const dialog = screen.getByRole("dialog", {name:"图片放大"});
+  expect(dialog.querySelector("img")).toHaveAttribute("src", group.full);
+  fireEvent.change(within(dialog).getByRole("combobox"), {target:{value:"2"}});
+  expect(dialog.querySelector("img")).toHaveAttribute("src", "/reader/assets/demo-paper/" + members[1] + "?bundle=" + version);
+  expect(host.continueReading).not.toHaveBeenCalled();
+});
 it('normalizes local URLs, preserves source order, localizes full captions, and excludes tables/equations', () => {
   expect(imageIdentity('./images/fig%20A.png#fragment', chunk.sourceId)).toBe(imageIdentity('/reader/assets/demo-paper/images/fig A.png', chunk.sourceId));
   const figures = chunkFigures(chunk);
