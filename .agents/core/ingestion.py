@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import queue
+import re
 import shutil
 import threading
 import uuid
@@ -20,6 +22,7 @@ from .source_markdown import document_language
 
 INGESTION_METHOD_VERSION = "focus-ingestion-v1"
 CANDIDATE_RESULT_NAME = "ingestion-result.json"
+UNKNOWN_SUBMISSIONS = {"local_submission_unknown", "remote_submission_unknown"}
 
 
 def _component_config(component: object) -> dict[str, Any]:
@@ -82,8 +85,10 @@ def _inspect_source(source: Path) -> tuple[str, str]:
         return "article_html", article_identity(source)
     if suffix in MARKDOWN_SUFFIXES:
         return "article_markdown", "markdown-original:" + file_fingerprint(source)
-    if suffix == ".pdf" and source.read_bytes()[:4] == b"%PDF":
-        return "paper_pdf", "paper-original:" + file_fingerprint(source)
+    if suffix == ".pdf":
+        with source.open("rb") as stream:
+            if stream.read(4) == b"%PDF":
+                return "paper_pdf", "paper-original:" + file_fingerprint(source)
     raise WorkspaceError("source_pdf_invalid", "Source must be a PDF, complete saved HTML, or Markdown file")
 
 
@@ -164,6 +169,7 @@ class IngestionCore:
             == item.get("fingerprint")
             == confirmation.get("fingerprint")
             == confirmation.get("input_version")
+            and confirmation.get("link") == item.get("link")
         ):
             raise WorkspaceError("candidate_original_mismatch", "Candidate original does not match the Inbox source")
         attempts = item.get("run", {}).get("steps", {}).get("parse", {}).get("attempts", [])
@@ -180,6 +186,9 @@ class IngestionCore:
         if _source_kind(item) == "paper_pdf":
             from .source_ir import publish_pdf_source_ir
             publish_pdf_source_ir(candidate)
+        if item.get("link"):
+            metadata["source_url"] = item["link"]["url"]
+            title = short_name = metadata["title"] = item["link"]["title"]
         metadata["source_language"] = document_language((candidate / "content.md").read_text(encoding="utf-8"))
         _write_document(candidate / "metadata.json", metadata)
         result = SourceLibrary(self.workspace).register(
@@ -260,10 +269,10 @@ class IngestionApplication:
     def _parser_for(self, item: dict[str, Any]) -> CandidateParser:
         if _source_kind(item) == "article_html":
             from .html_article import LocalHTMLParser
-            return self.html_parser or LocalHTMLParser()
+            return self.html_parser or LocalHTMLParser(verified_link=item.get("link"))
         if _source_kind(item) == "article_markdown":
             from .library_import import LocalMarkdownParser
-            return LocalMarkdownParser(item["file_name"])
+            return LocalMarkdownParser()
         return self.parser
 
     def _service_config(self, item) -> dict[str, dict[str, Any]]:
@@ -286,9 +295,35 @@ class IngestionApplication:
         expected = self._attempt_binding(service, confirmation)
         return all(attempt.get(key) == value for key, value in expected.items())
 
+    def _recover_replacement(self, root, item):
+        # A power loss can separate the two atomic renames (bytes, item.json).
+        # The item's digest chooses the committed version. Never replace a
+        # third, unrecognized version or trust paths supplied by the record.
+        expected = item.get("fingerprint")
+        if not expected or _source_kind(item) not in SOURCE_ORIGINALS:
+            return
+        original = root / _original_name(item)
+        for previous in root.glob(".*.previous"):
+            match = re.fullmatch(r"\.([0-9a-f]{64})\.previous", previous.name)
+            if not match or previous.is_symlink() or original.is_symlink():
+                continue
+            try:
+                current = self._fingerprint(original) if original.exists() else None
+                saved = self._fingerprint(previous)
+                if current == expected and expected in (saved, match[1]):
+                    previous.unlink()
+                elif current in (None, match[1]) and saved == expected:
+                    previous.replace(original)
+            except OSError:
+                # Retain the backup on a locked volume. Normal confirmation
+                # and processing still require the recorded fingerprint.
+                continue
+
     def _recover_interrupted(self) -> None:
         for path in (self.workspace / "inbox").glob("*/item.json"):
             item = _read_document(path)
+            if item.get("status") in {"confirmed", "awaiting_confirmation"} and not item.get("deleted"):
+                self._recover_replacement(path.parent, item)
             if item.get("status") == "processing":
                 item["status"] = "interrupted"
                 steps = item.get("run", {}).get("steps", {})
@@ -299,6 +334,18 @@ class IngestionApplication:
                         if attempt.get("status") == "running":
                             attempt["status"] = "interrupted"
                             attempt["commit_allowed"] = False
+                parse = steps.get("parse", {})
+                if (parse.get("status") == "interrupted" and parse.get("attempts")
+                        and (parse.get("checkpoint") or {}).get("reference_kind") in UNKNOWN_SUBMISSIONS):
+                    # The process died between the submission marker and the
+                    # server's task ID. There is no task to poll yet.
+                    attempt = parse["attempts"][-1]
+                    item["status"] = parse["status"] = "status_check_required"
+                    item["error"] = {"error_id": "submission_unknown",
+                                     "message": "提交时程序中断，尚未取得任务编号。请核对解析服务后再决定是否重新提交。"}
+                    item["resubmit_risk"] = {"choice_id": uuid.uuid4().hex, "attempt_id": attempt["attempt_id"],
+                                             "error_id": "submission_unknown"}
+                    item.pop("resubmit_pending", None)
                 _write_document(path, item)
             elif "resubmit_pending" in item:
                 # A pending marker without an attempt means no submission was
@@ -371,6 +418,7 @@ class IngestionApplication:
         *,
         topic_title: str | None = None,
         topic_id: str | None = None,
+        link: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         source = Path(source).resolve()
         kind, identity = _inspect_source(source)
@@ -378,21 +426,22 @@ class IngestionApplication:
             raise WorkspaceError("topic_invalid", "Topic title is empty or invalid")
         if topic_id is not None:
             validate_topic_id(topic_id)
-        fingerprint = self._fingerprint(source)
-        with self._state_lock:
-            existing = self._unfinished_original(fingerprint)
-            if existing is not None:
-                # Same original, unfinished task: return it with its own target and
-                # progress. The requested target is reported back as the original one.
-                return {**self._public(existing), "duplicate": True}
-            item_id = uuid.uuid4().hex
-            root = self._root(item_id)
-            root.mkdir(parents=True)
-            stored = root / SOURCE_ORIGINALS[kind]
-            shutil.copy2(source, stored)
+        fingerprint = self._fingerprint(source) if kind == "article_html" else identity.split(":", 1)[1]
+        item_id = uuid.uuid4().hex
+        root = self._root(item_id)
+        root.mkdir(parents=True)
+        stored = root / SOURCE_ORIGINALS[kind]
+        try:
+            # A slow disk or a concurrent upload must not block progress reads
+            # and cancellation for unrelated documents. Only item.json makes
+            # a staging directory visible to the Inbox.
+            shutil.copyfile(source, stored)
+            if self._fingerprint(stored) != fingerprint:
+                raise WorkspaceError("ingestion_original_changed", "文件在复制时发生变化，请重新选择。")
             item = {
                 "item_id": item_id,
-                "file_name": source.name,
+                "file_name": (link["title"] + source.suffix) if link else source.name,
+                **({"link": dict(link)} if link else {}),
                 "source_kind": kind,
                 "identity": identity,
                 "fingerprint": fingerprint,
@@ -406,7 +455,19 @@ class IngestionApplication:
                 "document_status": "not_started",
                 "topic_status": "not_started",
             }
-            self._write(item_id, item)
+            with self._state_lock:
+                existing = self._unfinished_original(fingerprint)
+                if existing is None:
+                    self._write(item_id, item)
+            if existing is not None:
+                # A concurrent stage or an unfinished item keeps its original
+                # target and progress. No confirmation or resubmission here.
+                shutil.rmtree(root, ignore_errors=True)
+                return {**self._public(existing), "duplicate": True}
+        except Exception:
+            if not (root / "item.json").exists():
+                shutil.rmtree(root, ignore_errors=True)
+            raise
         return self._public(item)
 
     def stage_pdf(self, source: Path, *, topic_title=None, topic_id=None):
@@ -436,13 +497,20 @@ class IngestionApplication:
             item = self._read(item_id)
             if item.get("status") not in {"awaiting_confirmation", "confirmed"}:
                 raise WorkspaceError("ingestion_not_editable", "Only a staged Inbox item can be edited")
+            if topic_title is not None:
+                if not isinstance(topic_title, str) or not topic_title.strip():
+                    raise WorkspaceError("topic_invalid", "Topic title is empty or invalid")
+                item.update(topic_title=topic_title.strip(), topic_id=None)
+            if topic_id is not None:
+                item.update(topic_id=validate_topic_id(topic_id), topic_title=None)
+            item.update(confirmation=None, status="awaiting_confirmation")
             root = self._root(item_id)
             if source is not None:
                 source = Path(source).resolve()
                 kind, identity = _inspect_source(source)
                 # Editing may not sidestep identity reuse: the replacement original
                 # must not belong to a different unfinished Inbox task.
-                replacement_fingerprint = self._fingerprint(source)
+                replacement_fingerprint = self._fingerprint(source) if kind == "article_html" else identity.split(":", 1)[1]
                 existing = self._unfinished_original(replacement_fingerprint)
                 if existing is not None and existing.get("item_id") != item_id:
                     raise WorkspaceError(
@@ -451,23 +519,48 @@ class IngestionApplication:
                     )
                 old_original = root / _original_name(item)
                 stored = root / SOURCE_ORIGINALS[kind]
-                shutil.copy2(source, stored)
-                if old_original != stored:
-                    old_original.unlink(missing_ok=True)
                 item.update(source_kind=kind, identity=identity, services=[_SERVICES[kind]])
+                item.pop("link", None)
                 item["file_name"] = source.name
                 item["fingerprint"] = replacement_fingerprint
-            if topic_title is not None:
-                if not topic_title.strip():
-                    raise WorkspaceError("topic_invalid", "Topic title is empty or invalid")
-                item["topic_title"] = topic_title.strip()
-                item["topic_id"] = None
-            if topic_id is not None:
-                item["topic_id"] = validate_topic_id(topic_id)
-                item["topic_title"] = None
-            item["confirmation"] = None
-            item["status"] = "awaiting_confirmation"
-            self._write(item_id, item)
+                # Do not truncate a confirmed original while copying a possibly
+                # incomplete upload. Keep it until the item record is durable.
+                incoming = root / f".{uuid.uuid4().hex}.incoming"
+                previous = root / f".{replacement_fingerprint}.previous" if stored == old_original else old_original
+                try:
+                    shutil.copyfile(source, incoming)
+                    if self._fingerprint(incoming) != replacement_fingerprint:
+                        raise WorkspaceError("ingestion_original_changed", "文件在复制时发生变化，请重新选择。")
+                    if stored == old_original:
+                        if previous.exists():
+                            raise WorkspaceError("ingestion_original_changed", "原件替换尚未恢复，请检查原件后重试。")
+                        try:
+                            previous.hardlink_to(old_original)
+                        except OSError:
+                            # A removable volume may not support hard links.
+                            try:
+                                shutil.copyfile(old_original, previous)
+                            except OSError:
+                                previous.unlink(missing_ok=True)
+                                raise
+                    try:
+                        incoming.replace(stored)
+                        if not self._write(item_id, item):
+                            raise WorkspaceError("attempt_cancelled", "已取消替换原件。")
+                    except Exception:
+                        if stored == old_original:
+                            if incoming.exists():
+                                previous.unlink(missing_ok=True)
+                            else:
+                                previous.replace(old_original)
+                        else:
+                            stored.unlink(missing_ok=True)
+                        raise
+                    previous.unlink(missing_ok=True)
+                finally:
+                    incoming.unlink(missing_ok=True)
+            else:
+                self._write(item_id, item)
             return self._public(item)
 
     def confirm(
@@ -514,6 +607,7 @@ class IngestionApplication:
             new_confirmation = {
                 "fingerprint": item["fingerprint"],
                 "input_version": item["fingerprint"],
+                **({"link": dict(item["link"])} if item.get("link") else {}),
                 "topic_title": item["topic_title"],
                 "topic_id": item["topic_id"],
                 "services": list(services),
@@ -527,6 +621,7 @@ class IngestionApplication:
             binding_keys = {
                 "fingerprint",
                 "input_version",
+                "link",
                 "topic_title",
                 "topic_id",
                 "services",
@@ -567,6 +662,7 @@ class IngestionApplication:
             not isinstance(confirmation, dict)
             or confirmation.get("fingerprint") != item.get("fingerprint")
             or confirmation.get("input_version") != item.get("fingerprint")
+            or confirmation.get("link") != item.get("link")
             or confirmation.get("topic_title") != item.get("topic_title")
             or confirmation.get("topic_id") != item.get("topic_id")
             or confirmation.get("services") != expected_services
@@ -604,7 +700,7 @@ class IngestionApplication:
         for attempt in reversed(step["attempts"]):
             if attempt.get("status") != "failed" or attempt.get("acceptance_unknown"):
                 return
-            if attempt.get("error_id") == "authentication_failed":
+            if attempt.get("error_id") in {"authentication_failed", "quota_exceeded", "rate_limit_exceeded"}:
                 checkpoint["reference_kind"] = "remote_auth_rejected"
                 return
             if attempt.get("error_id") != "submission_unknown" or attempt.get("resubmit_request_id"):
@@ -758,12 +854,11 @@ class IngestionApplication:
                             if current_step['attempts'][-1]['attempt_id'] == current_attempt['attempt_id']:
                                 current_step['checkpoint'] = dict(value)
                             self._write(item_id, current)
-                            if hasattr(self.parser, "cancel"):
-                                try:
-                                    self.parser.cancel(value)
-                                except Exception:
-                                    pass
-                            return
+                            # A remote poll can otherwise keep the batch busy
+                            # until its full timeout after local cancellation.
+                            if not value.get("progress") and hasattr(self.parser, "cancel"):
+                                self._request_stop(value)
+                            raise InterruptedError("解析已取消。")
                         if current_step.get("checkpoint") != value:
                             current_step["checkpoint"] = dict(value)
                             self._write(item_id, current)
@@ -829,9 +924,13 @@ class IngestionApplication:
                         attempt["status"] = "failed"
                         attempt["error_id"] = getattr(exc, "error_id", "parser_failed")
                         item["error"] = {"error_id": attempt["error_id"], "message": str(exc)}
-                        if getattr(exc, "acceptance_unknown", False):
+                        unknown = ((parse_step.get("checkpoint") or {}).get("reference_kind") in UNKNOWN_SUBMISSIONS
+                                   and attempt["error_id"] not in {"authentication_failed", "quota_exceeded", "rate_limit_exceeded"})
+                        if getattr(exc, "acceptance_unknown", False) or unknown:
                             parse_step["status"] = "status_check_required"
                             item["status"] = "status_check_required"
+                            if unknown:
+                                item["error"]["message"] = "解析服务是否接受提交尚未确认。请核对原任务后再决定是否重新提交。"
                             item["resubmit_risk"] = {
                                 "choice_id": uuid.uuid4().hex,
                                 "attempt_id": attempt["attempt_id"],
@@ -947,9 +1046,11 @@ class IngestionApplication:
                     item["topic_status"] = "attached"
                     item["resolved_topic_id"] = attached["topic_id"]
                     run["steps"]["attach"]["status"] = "completed"
-                except WorkspaceError as exc:
+                except (WorkspaceError, OSError) as exc:
                     item["topic_status"] = "pending_recovery"
-                    item["topic_error"] = {"error_id": exc.error_id, "message": str(exc)}
+                    item["topic_error"] = ({"error_id": exc.error_id, "message": str(exc)}
+                                           if isinstance(exc, WorkspaceError) else
+                                           {"error_id": "topic_write_failed", "message": "关联专题写入失败，请检查文件占用或权限后重试。"})
                     item["status"] = "topic_attachment_pending"
                     run["steps"]["attach"]["status"] = "failed"
                     self._write(item_id, item)
@@ -958,6 +1059,8 @@ class IngestionApplication:
                 item["topic_status"] = "not_requested"
                 run["steps"]["attach"]["status"] = "skipped"
             item["status"] = "completed"
+            for key in ("error", "topic_error", "resubmit_risk", "cancel_error", "remote_status"):
+                item.pop(key, None)
             self._write(item_id, item)
             return self._public(item)
 
@@ -970,7 +1073,8 @@ class IngestionApplication:
         return (
             isinstance(parse, dict)
             and parse.get("status") == "status_check_required"
-            and (parse.get("checkpoint") is None or not hasattr(self._parser_for(item), "resume"))
+            and (parse.get("checkpoint") is None or not hasattr(self._parser_for(item), "resume")
+                 or parse["checkpoint"].get("reference_kind") in UNKNOWN_SUBMISSIONS)
         )
 
     def _unresolved_original_published(self, item: dict[str, Any]) -> bool:
@@ -1012,7 +1116,9 @@ class IngestionApplication:
             item["status"] = "confirmed"
             with self._state_lock:
                 _write_document(self._root(item_id) / "item.json", item)
-        if item.get("status") == "commit_conflict":
+        # Another item can publish while this one is waiting. An explicit
+        # continuation refreshes only the revision, never the granted inputs.
+        if item.get("confirmation"):
             item["confirmation"]["expected_version"] = self.core.version
             self._write(item_id, item)
         return self._public(item)
@@ -1107,9 +1213,32 @@ class IngestionApplication:
                 return self._public(self._read(item_id))
         return self._process(item_id, request_id=request_id, resubmission=True, start_allowed=start_allowed)
 
+    def _request_stop(self, checkpoint):
+        # The local cancellation is authoritative. A best-effort remote
+        # request can time out much later and must never write to the Inbox
+        # after another attempt has started or the workspace was switched.
+        reply = queue.Queue(maxsize=1)
+        cancel = self.parser.cancel
+
+        def stop():
+            try:
+                reply.put(("stop_requested" if cancel(dict(checkpoint)) else "still_running", None))
+            except Exception as exc:
+                reply.put(("stop_unknown", {"error_id": getattr(exc, "error_id", "cancel_failed"),
+                                             "message": str(exc)}))
+
+        threading.Thread(target=stop, daemon=True).start()
+        try:
+            return reply.get(timeout=.15)
+        except queue.Empty:
+            return "stop_unknown", {"error_id": "cancel_unconfirmed",
+                                    "message": "已在本地停止，解析服务尚未确认取消。"}
+
     def cancel(self, item_id: str) -> dict[str, Any]:
         with self._state_lock:
             item = self._read(item_id)
+            if item.get("deleted") or item["status"] in {"completed", "cancelled"}:
+                return self._public(item)
             run = item.get("run")
             if not isinstance(run, dict):
                 item['status'] = 'cancelled'
@@ -1129,15 +1258,11 @@ class IngestionApplication:
                 item["remote_status"] = "stop_requested"
             self._write(item_id, item)
             if checkpoint is not None and hasattr(self.parser, "cancel"):
-                try:
-                    stopped = self.parser.cancel(checkpoint)
-                    item["remote_status"] = "stop_requested" if stopped else "still_running"
-                except Exception as exc:
-                    item["remote_status"] = "stop_unknown"
-                    item["cancel_error"] = {
-                        "error_id": getattr(exc, "error_id", "cancel_failed"),
-                        "message": str(exc),
-                    }
+                item["remote_status"], error = self._request_stop(checkpoint)
+                if error:
+                    item["cancel_error"] = error
+                else:
+                    item.pop("cancel_error", None)
                 self._write(item_id, item)
             return self._public(item)
 

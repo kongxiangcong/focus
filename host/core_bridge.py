@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / '.agents'))
-from core.reading_workspace import (WorkspaceCore, WorkspaceError, validate_source_id, _identifier,
+from core.reading_workspace import (WorkspaceCore, WorkspaceError, validate_source_id, _identifier, _read_document,
                                     _read_chunk_records, _source_bundle_at_version)
 from core.source_library import LibraryOverviewIndex, SourceLibrary
 from core.source_provenance import SOURCE_ORIGINALS, bundle_fingerprint
@@ -53,7 +53,7 @@ class CoreBridge:
     def figure_catalog(self, source_id):
         """Expose figures from the selected round's Parser Bundle."""
         root = self.workspace / 'sources' / validate_source_id(source_id)
-        state = json.loads((self.workspace / 'state.json').read_text(encoding='utf-8'))
+        state = _read_document(self.workspace / 'state.json')
         bundle, version = version_bundle(root, state, source_id)
         content = bundle / 'content.md'
         stat = content.stat()
@@ -106,7 +106,7 @@ class CoreBridge:
     def window(self):
         state_path = self.workspace / 'state.json'
         if state_path.is_file():
-            state = json.loads(state_path.read_text(encoding='utf-8'))
+            state = _read_document(state_path)
             source_id = state.get('current_source_id')
             selected = state.get('sources', {}).get(source_id, {}) if source_id else {}
             plan_id = selected.get('current_plan_id')
@@ -135,7 +135,7 @@ class CoreBridge:
         state = result['state']
         nodes, outline = self.plan_structure(result['source']['source_id'], state['plan_id'])
         return {'structure': nodes, 'outline': outline, 'status': 'reading' if result['current'] else 'completed',
-                'readingRevision': int(json.loads((self.workspace / 'state.json').read_text(encoding='utf-8')).get('reading_revision', 0)),
+                'readingRevision': int(_read_document(state_path).get('reading_revision', 0)),
                 'source': {'sourceId': result['source']['source_id'], 'title': result['source']['title'],
                            'topicId': result['state']['topic_id']},
                 'current': self.project_chunk(result['current']) if result['current'] else None,

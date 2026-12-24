@@ -5,6 +5,7 @@ import shutil
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import reading_fixture
 from core.source_library import SourceLibrary
@@ -92,6 +93,29 @@ class DiscussionTests(unittest.TestCase):
     def tearDown(self):
         self.host.close()
         self.fixture.tearDown()
+
+    def test_switch_does_not_project_the_previous_source_or_other_discussions(self):
+        selected = self.host.select_discussion_source('fixture-paper')
+        receipt = {'sourceId': 'fixture-paper', 'planId': 'plan-001', 'chunkId': 'chunk-001'}
+        self.host.state['timeline'].append({'kind': 'reading', 'eventId': 'old-reading',
+            'receipt': receipt, 'discussionId': selected['discussionId']})
+        state_path = self.workspace / 'state.json'
+        original = state_path.read_bytes()
+        with patch.object(self.host.core, 'window', side_effect=AssertionError('unrelated reading window')), \
+             patch.object(self.host.core, 'reference', side_effect=AssertionError('invisible reference')):
+            other = self.host.select_discussion_source('fixture-b-paper')
+        self.assertEqual('fixture-b-paper', other['source']['sourceId'])
+        self.assertEqual([], other['timeline'])
+        self.assertEqual([], other['unavailableReferences'])
+        self.assertEqual(original, state_path.read_bytes())
+        self.assertEqual(receipt, self.host.state['timeline'][0]['receipt'])
+        # An unavailable receipt belongs to its original discussion and is
+        # still reported when its owner is selected.
+        with patch.object(self.host.core, 'reference', side_effect=ValueError) as resolve:
+            returned = self.host.select_discussion_source('fixture-paper')
+            resolve.assert_called_once_with(receipt)
+        self.assertEqual('chunk-001', returned['unavailableReferences'][0]['chunkId'])
+        self.assertEqual(original, state_path.read_bytes())
 
     def test_stale_close_reading_restore_keeps_the_selected_source(self):
         self.host.select_discussion_source('fixture-paper')

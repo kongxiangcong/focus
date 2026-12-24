@@ -1,4 +1,4 @@
-"""Local Markdown registration and metadata CLI shared by the Host agent and skills."""
+"""Local Markdown registration and metadata CLI shared with the Host."""
 import argparse
 import uuid
 import json
@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from .source_titles import markdown_body, markdown_title
 from .source_library import SourceLibrary, normalize_short_name
 from .reading_workspace import WorkspaceError, _validate_parser_bundle, _write_document
 
@@ -28,34 +29,20 @@ def _write_markdown_candidate(candidate, raw, content, *, language):
     _write_document(candidate / 'metadata.json', {'source_kind': 'article_markdown',
         'parser': 'markdown-import', 'language': language, 'task_id': 'local-' + uuid.uuid4().hex})
     _write_document(candidate / 'validation.json', {'ok': True, 'warnings': []})
-    publish_source_ir(candidate, build_source_ir(candidate, content, source_kind='article_markdown'))
+    publish_source_ir(candidate, build_source_ir(candidate, markdown_body(content), source_kind='article_markdown'))
     _validate_parser_bundle(candidate)
-
-
-def _markdown_title(content, stem):
-    heading = re.search(r'^#[ \t]+([^\n]+)$', content, re.M)
-    return (heading.group(1).strip() if heading else '') or stem
 
 
 class LocalMarkdownParser:
     model = 'local-markdown-v1'
     language = 'zh'
 
-    def __init__(self, file_name):
-        self.stem = Path(file_name).stem
-
     def parse(self, source, candidate, *, checkpoint=None):
         from .ingestion import persist_candidate_result
 
         raw, content = _read_markdown(source)
-        title = _markdown_title(content, self.stem)
-        short_name = 'Markdown'
-        for proposed in (title, self.stem):
-            try:
-                short_name = normalize_short_name(proposed)
-            except WorkspaceError:
-                continue
-            break
+        title = markdown_title(content)
+        short_name = normalize_short_name(title)
         _write_markdown_candidate(candidate, raw, content, language=self.language)
         result = {'title': title, 'short_name': short_name}
         persist_candidate_result(candidate, result)
@@ -74,7 +61,7 @@ def import_markdown(workspace, original, *, title=None, short_name=None, languag
         if uploader and not existing.get('uploader'):
             library.describe(sid, uploader=uploader)
         return {'ok': True, 'source_id': sid, 'reused': True}
-    title = title or _markdown_title(content, original.stem)
+    title = title or markdown_title(content)
     staging = Path(tempfile.mkdtemp(prefix='.markdown-', dir=workspace))
     try:
         _write_markdown_candidate(staging, raw, content, language=language)

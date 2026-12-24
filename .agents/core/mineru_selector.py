@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .mineru import MinerUIngestionParser, ParserError, _token
 from .local_mineru import LegacyMinerUContinuation, LocalMinerUParser
+from .pdf_input import inspect_pdf
 
 
 class AutoMinerUParser:
@@ -43,6 +44,7 @@ class AutoMinerUParser:
         return "cloud", probe.reason + "，已选择远端 MinerU API"
 
     def parse(self, source: Path, candidate: Path, *, checkpoint=None):
+        inspect_pdf(source)
         backend, reason = self._select()
         if backend == "local-mineru":
             self.local.selection_reason = reason

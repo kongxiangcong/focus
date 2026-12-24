@@ -40,7 +40,7 @@ from .candidates import CandidateTurns
 from .answer_visual import displayed_summary, text_only, VisualRejected
 from .visual_tasks import VisualTasks
 from .backends.task_tools import discussion_tools
-from core.workspace_documents import write_document
+from core.workspace_documents import read_document_bytes, write_document
 from .ingestion_inspector import IngestionInspector
 from .configuration import BackendBusyError, UserSettings
 from core.workspace_lifecycle import WorkspaceLease, create_workspace
@@ -127,6 +127,8 @@ class HostService:
         self.explanation_events = deque(maxlen=256)
         self.explanation_seq = 0
         self.discussion_summaries = CandidateTurns(self._build_backend)
+        self.link_turns = CandidateTurns(self._build_backend, guarded_factory=True)
+        self.link_slots = threading.BoundedSemaphore(2)
         self.ingestion_inspector = IngestionInspector(self._build_backend, admission=self._foreground_ai_operation,
                                                       guarded_factory=True)
         # Speculative turns have a separate registry, so foreground cancellation
@@ -190,7 +192,7 @@ class HostService:
             self.registry.get_spec(backend)
         if not self.state['timeline'] and self.state['displayReading']:
             window = self.core.window()
-            selection = json.loads((self.workspace / 'state.json').read_text(encoding="utf-8")).get('sources', {}).get(window['source']['sourceId'], {}) if (self.workspace / 'state.json').is_file() else {}
+            selection = _read_document(self.workspace / 'state.json', {}).get('sources', {}).get(window['source']['sourceId'], {})
             for c in ([*window['history'], *([window['current']] if window['current'] else [])] if has_started_reading(selection) else []):
                 self._append_reading({k: c[k] for k in ('sourceId', 'planId', 'chunkId')})
             if has_started_reading(selection) and window['current']:
@@ -208,7 +210,26 @@ class HostService:
 
     def _figures_ready(self):
         with self.lock:
+            # In-flight projections pick up late arrivals at publication. Only
+            # wake SSE if its published baseline actually gained figures.
+            if self._snapshot_cache is None:
+                return
+            (page, version, generation, stamps), created, window = self._snapshot_cache
+            groups = self._window_figures(window)
+            if not groups or window.get('figureGroups'):
+                return
+            reusable = page == self.page_generation and generation == self.generation == window['revision']
             self._publish_snapshot_locked()
+            if reusable:
+                # Keep the original expiry and disk stamps. event_snapshot
+                # rechecks both before returning this updated SSE baseline.
+                window['figureGroups'] = copy.deepcopy(groups)
+                window['revision'] = self.generation
+                key = (self.page_generation, version, self.generation, stamps)
+                self._snapshot_cache = (key, created, window)
+
+    def _window_figures(self, window):
+        return self.figure_recovery.groups.get((window['source']['sourceId'], window['sourceBundleVersion']))
 
     def _retain_logs(self):
         while not self.retention_stop.wait(3600):
@@ -250,7 +271,7 @@ class HostService:
             'eventId': uuid.uuid4().hex, 'sessionId': self.state['sessionId'],
             'discussionId': discussions.select(self.state, source_id)})
 
-    def snapshot(self, *, status_notifications=None):
+    def snapshot(self, *, status_notifications=None, validate_library=False):
         # Existing mutation commands may already own the lock for their response.
         # Read-only HTTP refreshes, like SSE, project a captured state off lock.
         if not self.lock._is_owned():
@@ -260,6 +281,8 @@ class HostService:
                 self.recover_source_edits()
                 self.store.expire_logs()
                 self._reconcile_deleted_sources()
+            if validate_library:
+                return self.event_snapshot(validate_library=True)[1]
             return self.event_snapshot()[1]
         with self.lock:
             self.source_clear.recover()
@@ -267,7 +290,7 @@ class HostService:
             self.recover_source_edits()
             self.store.expire_logs()
             self._reconcile_deleted_sources()
-            return self._project_snapshot(status_notifications=status_notifications)
+            return self._project_snapshot(status_notifications=status_notifications, validate_library=validate_library)
 
     def _path_stamp(self, path):
         try:
@@ -291,12 +314,19 @@ class HostService:
         return value
 
     def _project_reading_window(self, preparation_status):
-        window = self.core.window()
+        state_path = self.workspace / 'state.json'
+        state_stamp = self._path_stamp(state_path)
+        selected_state = _read_document(state_path, {})
         discussion_source = self.state.get('discussionSourceId')
-        if discussion_source and discussion_source != window['source']['sourceId']:
+        # Selecting a different article leaves the reading cursor where it
+        # was. Do not rebuild that other article's full history and translation.
+        window = (self.core.window() if not discussion_source
+                  or discussion_source == selected_state.get('current_source_id') else None)
+        if window is None or (discussion_source and discussion_source != window['source']['sourceId']):
             source = SourceLibrary(self.workspace).get(discussion_source)
-            window.update(status='empty', source={'sourceId': discussion_source, 'title': source['title'],
-                'topicId': None}, current=None, history=[], outline=[], structure=[])
+            window = {'status': 'empty', 'source': {'sourceId': discussion_source, 'title': source['title'],
+                      'topicId': None}, 'current': None, 'history': [], 'outline': [], 'structure': [],
+                      'readingRevision': int(selected_state.get('reading_revision', 0))}
         note_source = discussion_source or window['source']['sourceId']
         try:
             window['figures'] = self.core.figure_catalog(note_source) if note_source else []
@@ -308,9 +338,6 @@ class HostService:
                                'path': str(self.workspace)}
         window['sessionFresh'] = not self.state['displayReading']
         window['navigationCurrent'] = window['current']
-        state_path = self.workspace / 'state.json'
-        state_stamp = self._path_stamp(state_path)
-        selected_state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
         window['readingVersion'] = selected_version(selected_state, note_source) if note_source else None
         window['readingStarted'] = has_started_reading(selected_state.get('sources', {}).get(note_source, {}))
         window['structureIntro'] = bool(window.get('structure') and window['navigationCurrent'] and not window['readingStarted'])
@@ -336,7 +363,7 @@ class HostService:
             window['sourceBundleVersion'] = self.source_notes.bundle_version(note_source) if note_source else None
         except (OSError, ValueError, WorkspaceError):
             window['sourceBundleVersion'] = None
-        groups = self.figure_recovery.groups.get((note_source, window['sourceBundleVersion']))
+        groups = self._window_figures(window)
         if groups:
             window['figureGroups'] = groups
         window['sourceGeneration'] = self.source_notes.generation(note_source) if note_source else 0
@@ -350,9 +377,13 @@ class HostService:
         projected = {(c['sourceId'], c['planId'], c['chunkId']): c for c in [*window['history'], *([window['current']] if window['current'] else [])]}
         window['timeline'] = []
         window['unavailableReferences'] = []
+        discussion_id = discussions.select(self.state, note_source) if note_source else None
         for entry in self.state['timeline']:
             if entry['kind'] == 'reading':
                 receipt = entry['receipt']
+                if note_source and (not self.state['displayReading'] or receipt['sourceId'] != note_source
+                                    or (entry.get('discussionId') and entry['discussionId'] != discussion_id)):
+                    continue
                 key = tuple(receipt[k] for k in ('sourceId', 'planId', 'chunkId'))
                 try:
                     chunk = projected.get(key) or self.core.reference(receipt)
@@ -364,7 +395,6 @@ class HostService:
                 window['timeline'].append(entry)
         messages = self.state['conversation']
         if note_source:
-            discussion_id = discussions.select(self.state, note_source)
             window['discussionId'] = discussion_id
             if version_metadata(selected_state, note_source).get('discussion_id') == discussion_id:
                 window['discussionReadingVersion'] = window['readingVersion']
@@ -374,9 +404,7 @@ class HostService:
             messages = [m for m in messages if m.get('discussionId') == discussion_id or m.get('sourceDeleted')]
             visible_ids = {m['messageId'] for m in messages}
             window['timeline'] = [e for e in window['timeline']
-                                  if (e['kind'] == 'message' and e['messageId'] in visible_ids)
-                                  or (e['kind'] == 'reading' and self.state['displayReading'] and e['chunk']['sourceId'] == note_source
-                                      and (not e.get('discussionId') or e['discussionId'] == discussion_id))]
+                                  if e['kind'] == 'reading' or (e['kind'] == 'message' and e['messageId'] in visible_ids)]
         # Completed reading is a full-document projection, not another reading event.
         # Keep real discussion/review events and insert only missing current-plan chunks.
         if window['status'] == 'completed' and self.state['displayReading']:
@@ -417,10 +445,10 @@ class HostService:
         return window, selected_state, state_stamp
 
     @reuse_bundle_reads(fresh=True)
-    def _project_snapshot(self, *, status_notifications=None):
-        # Index against fresh files first. The rest of this snapshot can
-        # then reuse the validated bundles on a cold start.
-        sources_overview = SourceLibrary(self.workspace).overview(index=self._library_index)
+    def _project_snapshot(self, *, status_notifications=None, validate_library=False):
+        library = SourceLibrary(self.workspace)
+        sources_overview = (library.overview(index=self._library_index) if validate_library
+                            else library.source_titles())
         # The overview fallback and task list share one readiness check per projection.
         preparation_status = cache(self.reading_app.status)
         window, selected_state, state_stamp = self._project_reading_window(preparation_status)
@@ -448,6 +476,10 @@ class HostService:
                      'glossary_revision', 'reading_version', 'diagnostics', 'resumable',
                      'selected_plan_id', 'selected_ready', 'candidate')}
                 projected = preparations[source_id]
+                if preparation.get('context_batch') and preparation['step'] == 'context':
+                    projected['context_batch'] = preparation['context_batch']
+                if preparation.get('check_batch') and preparation['step'] == 'check':
+                    projected['check_batch'] = preparation['check_batch']
                 if preparation.get('document_batch') and preparation['step'] == 'document':
                     projected['document_batch'] = preparation['document_batch']
                 projected['timed_out'] = preparation['status'] == 'failed' and bool(
@@ -471,7 +503,7 @@ class HostService:
                 window['preparations'][item['targetId']]['dismissed'] = True
         return json.loads(json.dumps(window))
 
-    def event_snapshot(self):
+    def event_snapshot(self, *, validate_library=False):
         """Project captured session state off the writer lock; reject structural races.
 
         Ordinary output may advance during projection. Its absolute replacements
@@ -482,13 +514,13 @@ class HostService:
             with self.lock:
                 page = self.page_generation
                 state_path = self.workspace / 'state.json'
-                state_bytes = state_path.read_bytes() if state_path.exists() else b''
+                state_bytes = read_document_bytes(state_path) if state_path.exists() else b''
                 version = (state_path.stat().st_mtime_ns, len(state_bytes), hash(state_bytes)) if state_bytes else None
                 core_state = json.loads(state_bytes.decode('utf-8')) if state_bytes else {}
                 translation_stamps = tuple(self._translation_stamp(source, core_state)
                                            for source in core_state.get('sources', {}))
                 cached = self._snapshot_cache
-                if (cached is not None and cached[0] == (page, version, self.generation, translation_stamps)
+                if (not validate_library and cached is not None and cached[0] == (page, version, self.generation, translation_stamps)
                         and time.monotonic() - cached[1] < 1.0):
                     return page, copy.deepcopy(cached[2])
                 source_id = self.state.get('discussionSourceId') or core_state.get('current_source_id')
@@ -503,13 +535,16 @@ class HostService:
                 view.lock = threading.RLock()
                 view.store = copy.copy(self.store)
                 view.store.state = copy.deepcopy(self.state)
-            window = view._project_snapshot()
+            window = view._project_snapshot(validate_library=True) if validate_library else view._project_snapshot()
             with self.lock:
-                after_bytes = state_path.read_bytes() if state_path.exists() else b''
+                after_bytes = read_document_bytes(state_path) if state_path.exists() else b''
                 current_version = (state_path.stat().st_mtime_ns, len(after_bytes), hash(after_bytes)) if after_bytes else None
                 if (page == self.page_generation and version == current_version
                         and translation_stamps == tuple(self._translation_stamp(source, core_state)
                                                        for source in core_state.get('sources', {}))):
+                    groups = self._window_figures(window)
+                    if groups and not window.get('figureGroups'):
+                        window['figureGroups'] = copy.deepcopy(groups)
                     self._snapshot_cache = ((page, version, self.generation, translation_stamps), time.monotonic(),
                                             copy.deepcopy(window))
                     return page, window
@@ -623,7 +658,7 @@ class HostService:
                 cancellable=batch['phase'] == 'running', retryable=batch['phase'] == 'error', dismissed=False)
         if state is None:
             state_path = self.workspace / 'state.json'
-            state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
+            state = _read_document(state_path, {})
         for entry in state.get('reading_progress', {}).values():
             if not entry['deleted'] and entry['source_id'] in titles and entry['status'] in ('pending', 'generating', 'failed', 'interrupted'):
                 attempts = [receipt.get('result', {}).get('attempt')
@@ -649,7 +684,8 @@ class HostService:
             else:
                 phase = 'error'
             return {'attemptId': item.get('request_id') or item['item_id'], 'phase': phase,
-                    'sourceTitle': sources.get(item.get('source_id'))}
+                    'sourceTitle': (sources.get(item.get('source_id')) or (item.get('link') or {}).get('title')
+                                    or (item.get('candidate_result') or {}).get('title'))}
 
         batches = self.batches.task_snapshot(records) if self.batches else []
         # A retried original can occur in several durable batches. Prefer its current batch.
@@ -997,7 +1033,7 @@ class HostService:
             round_discussion = version_metadata(state, source_id).get('discussion_id')
             if discussion_id and round_discussion and discussion_id != round_discussion:
                 raise WorkspaceError('reading_version_changed', '此讨论属于另一阅读轮次。')
-            if selection is not None and self.reading_app.status(source_id) is None:
+            if selection is not None and not self.reading_app.core.has_preparation(source_id):
                 self.prepare_reading(source_id, request_id=uuid.uuid4().hex)
             self._cancel_early_summary_locked()
             self._cancel_explanations(lambda t: t['scope']['sourceId'] != source_id)
@@ -1291,8 +1327,27 @@ class HostService:
             path = self.workspace / upload['path']
         return self.inbox_stage_file(path, topic_title=topic_title, topic_id=topic_id)
 
-    def inbox_stage_file(self, path, *, topic_title=None, topic_id=None):
-        item = self.ingestion.stage_file(path, topic_title=topic_title, topic_id=topic_id)
+    def inbox_stage_link(self, url, *, topic_title=None, topic_id=None, cancelled=None, progress=None):
+        from .link_import import prepare_link
+        from .public_web import LinkError
+
+        if not self.link_slots.acquire(blocking=False):
+            raise LinkError("link_busy", "已有链接正在核验，请稍后再试。", True)
+        try:
+            with self._foreground_ai_operation(), tempfile.TemporaryDirectory(prefix="focus-link-") as root:
+                def stopped():
+                    return self.shutting_down or (cancelled and cancelled())
+                path, link = prepare_link(url, root, self.link_turns, cancelled=stopped, progress=progress)
+                if stopped():
+                    raise LinkError("link_cancelled", "已取消链接导入。", True)
+                if progress:
+                    progress("stage")
+                return self.inbox_stage_file(path, topic_title=topic_title, topic_id=topic_id, link=link)
+        finally:
+            self.link_slots.release()
+
+    def inbox_stage_file(self, path, *, topic_title=None, topic_id=None, link=None):
+        item = self.ingestion.stage_file(path, topic_title=topic_title, topic_id=topic_id, link=link)
         with self.lock:
             if item.get('duplicate'):
                 StatusNotifications(self.store).restore_original(item['item_id'])
@@ -1339,7 +1394,7 @@ class HostService:
                     worker = self.reading_workers.get(source_id)
                     if not worker or not worker.is_alive() or self.reading_worker_versions.get(source_id) != reading_version:
                         raise ReadingPreparationError(result)
-                worker.join()
+                worker.join(timeout=1)
         return wait_for_translation
 
     def _processing_app(self):
@@ -1747,10 +1802,10 @@ class HostService:
             use_reading_update = type(base_revision) is int and base_revision == self.generation
             receipt = payload.get('receipt') or {}
             newly_committed = self.reading_request_result(payload.get('requestId')) is None
-            selected = json.loads((self.workspace / 'state.json').read_text(encoding="utf-8"))['sources'].get(receipt.get('sourceId'), {})
+            selected = _read_document(self.workspace / 'state.json')['sources'].get(receipt.get('sourceId'), {})
             previous_operation = self.reading_request_result(payload.get('requestId'))
             if payload.get('beginBody') or not has_started_reading(selected) or (previous_operation and previous_operation.get('operation') == 'start'):
-                state = json.loads((self.workspace / 'state.json').read_text(encoding="utf-8"))
+                state = _read_document(self.workspace / 'state.json')
                 if newly_committed and (state.get('current_source_id') != receipt.get('sourceId') or selected.get('current_plan_id') != receipt.get('planId') or selected.get('current_chunk_id') != receipt.get('chunkId') or state.get('reading_revision', 0) != receipt.get('readingRevision')):
                     raise WorkspaceError('cursor_changed', '阅读位置已改变，请刷新后重试。')
                 result = self.reading_app.core.start_body(source_id=receipt.get('sourceId'),
@@ -1904,7 +1959,7 @@ class HostService:
 
     def reading_request_result(self, request_id):
         with self.lock:
-            state = json.loads((self.workspace / 'state.json').read_text(encoding='utf-8'))
+            state = _read_document(self.workspace / 'state.json')
             return state.get('reading_requests', {}).get(request_id, {}).get('result')
 
     def source_clear_busy(self, source_id, *, restart_reading=False):
@@ -3370,6 +3425,7 @@ class HostService:
             self.visual_tasks.close()
             self._cancel_early_summary_locked()
         self.setup.close()
+        self.link_turns.cancel(immediate=True, background=True)
         self.ingestion_inspector.cancel()
         if self.batches:
             for batch in self.batches.list():

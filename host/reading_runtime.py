@@ -7,6 +7,7 @@ import json
 from core.reading_application import ReadingExternalError
 from core.source_translation import TranslationIssue
 from core.translation_quality import SEVERITIES, normalize_quality_report
+from core.workspace_errors import WorkspaceError
 from .candidates import CandidateJSONError, CandidateTransportError, CandidateTurns
 
 
@@ -38,7 +39,9 @@ class AgentReadingRuntime:
     def context(self, *, source_id, ranges, previous):
         value = self._candidate('Read the supplied source range and update whole-source context. '
             'Return {structure, terms, symbols, references} with nonempty structure and array fields. '
-            'Track relationships across ranges; preserve context from previous.',
+            'Keep this cumulative working context concise (aim for under 3500 characters total). '
+            'Use a short outline, only key terms and symbols needed for consistent translation, and '
+            'only essential cross-references. Never transcribe the bibliography. Merge with previous context.',
             {'source_id': source_id, 'ranges': ranges, 'previous': previous})
         return value
 
@@ -165,7 +168,8 @@ class AgentReadingRuntime:
             raise ReadingExternalError('阅读 Runtime 未返回译文字符串')
         return value
 
-    def check(self, *, source_id, chunks, context, glossary):
+    @staticmethod
+    def check_batches(chunks):
         # Each chunk carries the source, translation and exact segment evidence.
         # Long standards can exceed a model turn even though their PDF parsed successfully.
         batches = [[]]
@@ -177,18 +181,28 @@ class AgentReadingRuntime:
                 size = 0
             batches[-1].append(chunk)
             size += chunk_size
-        if len(batches) == 1:
-            return self._check_batch(source_id, chunks, context, glossary)
+        return batches
+
+    def check(self, *, source_id, chunks, context, glossary):
         combined = {severity: {} for severity in SEVERITIES}
         combined['coverage'] = []
-        for batch in batches:
-            report = normalize_quality_report(self._check_batch(source_id, batch, context, glossary), batch)
+        for batch in self.check_batches(chunks):
+            try:
+                report = normalize_quality_report(self._check_batch(source_id, batch, context, glossary), batch)
+            except (WorkspaceError, ReadingExternalError) as exc:
+                if (getattr(exc, "error_id", None) != "reading_check_invalid"
+                        and not isinstance(exc.__cause__, CandidateJSONError)):
+                    raise
+                # A malformed report cannot certify a translation. Request a
+                # fresh review of the same batch once, with the validation error.
+                retry = self._check_batch(source_id, batch, context, glossary, rejection=str(exc)[:400])
+                report = normalize_quality_report(retry, batch)
             for severity in SEVERITIES:
                 combined[severity].update(report[severity])
             combined['coverage'].extend(report['coverage'])
         return combined
 
-    def _check_batch(self, source_id, chunks, context, glossary):
+    def _check_batch(self, source_id, chunks, context, glossary, *, rejection=None):
         return self._candidate('Check all chunks for omissions, terminology, referents, formulas, figure captions '
             'and cross-chunk continuity by comparing each translation with its supplied source_text. '
             'When localize_issues is present, locate only those existing blocking findings. Return a finding only '
@@ -207,7 +221,11 @@ class AgentReadingRuntime:
             'within the Chunk’s source_lines. Use separate issues for changes in different Segments. '
             'The same Segment may appear in adjacent Chunks after a replan. Its full translation can extend past the Chunk’s original lines. '
             'Use inclusive canonical source_lines within the chunk, an exact source_quote on those lines, and an exact '
-            'translation_quote. If a translation omitted content, locate the omission by quoting the nearest translated '
+            'translation_quote. Copy short contiguous substrings exactly, including Markdown, casing, punctuation '
+            'and whitespace. Never insert ellipses or paraphrase a quote. When uncertain about exact line numbers '
+            'use the whole chunk source_lines. Quote the current translation field, never baseline_translation. '
+            'If rejected_review is provided, review the entire batch afresh and correct that validation failure. '
+            'If a translation omitted content, locate the omission by quoting the nearest translated '
             'text. In each blocking message explain in Chinese the meaning that was lost, changed, or reversed. '
             'Use blocking for substantive translation errors and stable categories omission, comparison, reversal, '
             'number, meaning, terminology, reference, continuity, or other. A comparison with exchanged roles or direction '
@@ -215,7 +233,8 @@ class AgentReadingRuntime:
             'Spacing and word-choice preferences without changed meaning are advisory. Use source_issues with category '
             'source_ocr, source_conflict or source_other for faithfully preserved original problems. Never request silent '
             'correction of original numbers or formulas. translation_quote may be empty for a source issue.',
-            {'source_id': source_id, 'chunks': chunks, 'context': context, 'glossary': glossary})
+            {'source_id': source_id, 'chunks': chunks, 'context': context, 'glossary': glossary,
+             **({'rejected_review': rejection} if rejection else {})})
 
     def cancel(self, source_id=None):
         self.turns.cancel(scope=source_id)

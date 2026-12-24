@@ -11,6 +11,7 @@ from core.mineru import ParserError
 from core.mineru import _normalize, _poll
 from core.mineru_selector import AutoMinerUParser
 from core.reading_workspace import _validate_parser_bundle
+from core.workspace_errors import WorkspaceError
 
 
 class PollTimingTests(unittest.TestCase):
@@ -63,13 +64,36 @@ class FakeRemote:
 
 
 class SelectionTests(unittest.TestCase):
+    def pdf(self, *, password=None):
+        from pypdf import PdfWriter
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "input.pdf"
+        with PdfWriter() as writer:
+            writer.add_blank_page(width=100, height=100)
+            if password:
+                writer.encrypt(password)
+            writer.write(path)
+        return path
+
+    def test_bad_or_protected_pdf_is_rejected_before_selection_and_submission(self):
+        selector = AutoMinerUParser(local=FakeLocal("available"), remote=FakeRemote())
+        broken = self.pdf()
+        broken.write_bytes(b"%PDF-1.7\nonly the header")
+        for source, code in [(broken, "source_pdf_invalid"), (self.pdf(password="locked"), "source_pdf_encrypted")]:
+            with self.subTest(code=code), patch.object(selector, "_select") as select, \
+                    self.assertRaises(WorkspaceError) as err:
+                selector.parse(source, source.parent / "candidate")
+            self.assertEqual(code, err.exception.error_id)
+            select.assert_not_called()
+
     def test_local_priority_without_token_and_failure_stays_local(self):
         local, remote = FakeLocal("available"), FakeRemote()
         selector = AutoMinerUParser(local=local, remote=remote)
         marks = []
         with patch("core.mineru_selector._token", side_effect=AssertionError("cloud token used")):
             with self.assertRaises(ParserError):
-                selector.parse(Path("input.pdf"), Path("candidate"), checkpoint=marks.append)
+                selector.parse(self.pdf(), Path("candidate"), checkpoint=marks.append)
         self.assertEqual((1, 0), (local.started, remote.started))
         self.assertEqual("local-mineru", marks[-1]["backend"])
 
@@ -80,7 +104,7 @@ class SelectionTests(unittest.TestCase):
                 selector = AutoMinerUParser(local=local, remote=remote)
                 marks = []
                 with tempfile.TemporaryDirectory() as directory, patch("core.mineru_selector._token", return_value="secret"):
-                    selector.parse(Path("input.pdf"), Path(directory) / "candidate", checkpoint=marks.append)
+                    selector.parse(self.pdf(), Path(directory) / "candidate", checkpoint=marks.append)
                 self.assertEqual((0, 1), (local.started, remote.started))
                 self.assertEqual("cloud", marks[-1]["backend"])
                 self.assertEqual({"model": "vlm", "language": "en", "ocr": False}, marks[-1]["config"])
@@ -91,7 +115,7 @@ class SelectionTests(unittest.TestCase):
                 local, remote = FakeLocal(state), FakeRemote()
                 with patch("core.mineru_selector._token", side_effect=ParserError("no token", recoverable=False)):
                     with self.assertRaises(ParserError) as error:
-                        AutoMinerUParser(local=local, remote=remote).parse(Path("a"), Path("b"))
+                        AutoMinerUParser(local=local, remote=remote).parse(self.pdf(), Path("b"))
                 self.assertEqual((0, 0), (local.started, remote.started))
                 if state == "absent":
                     self.assertIn("MINERU_API_TOKEN", str(error.exception))

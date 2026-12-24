@@ -3,6 +3,7 @@ from bisect import bisect_right
 
 from .reading_workspace import WorkspaceError, _read_document, _write_document
 from .source_blocks import projected_blocks
+from .source_provenance import cached_bundle_read
 from .source_markdown import (
     MATH_RE, image_targets, normalize_translation_spacing, protected_source_ranges, source_headings, source_lines,
     translation_text_bounds, trim_translation, verbatim_ranges,
@@ -13,6 +14,7 @@ _MARKUP_LABELS = {'image': '图片链接', 'inline_math': '行内公式',
                   'block_math': '块级公式', 'verbatim': '原样保留的内容'}
 
 
+@cached_bundle_read
 def _protected(markdown):
     spans = []
     cursor = 0
@@ -32,7 +34,7 @@ def _protected(markdown):
         if start >= cursor:
             result.append((category, token))
             cursor = end
-    return result
+    return tuple(result)
 
 
 def _sequence_differences(expected, actual):

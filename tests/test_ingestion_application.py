@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import shutil
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import threading
 import time
@@ -235,6 +237,93 @@ class IngestionApplicationTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def test_partial_staging_copy_is_not_admitted_or_left_on_disk(self):
+        app = IngestionApplication(self.workspace, parser=ValidParser(), writer_id="host-a")
+        with patch("core.ingestion.shutil.copyfile", side_effect=lambda src, dst: dst.write_bytes(b"%PDF-1.4")), \
+                self.assertRaises(WorkspaceError) as raised:
+            app.stage_pdf(self.pdf)
+        self.assertEqual("ingestion_original_changed", raised.exception.error_id)
+        self.assertEqual([], app.list_inbox())
+        self.assertEqual([], list((self.workspace / "inbox").iterdir()))
+
+    def test_slow_copy_allows_other_reads_and_concurrent_duplicate_staging(self):
+        app = IngestionApplication(self.workspace, parser=ValidParser(), writer_id="host-a")
+        key = app.stage_pdf(self.pdf)["item_id"]
+        file = self.root / "another.pdf"
+        file.write_bytes(b"%PDF-1.4\nsecond\n")
+        started, resume = threading.Event(), threading.Event()
+        copy = shutil.copyfile
+
+        def slow(source, dest):
+            if not started.is_set():
+                started.set()
+                resume.wait(10)
+            return copy(source, dest)
+
+        with patch("core.ingestion.shutil.copyfile", side_effect=slow), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(app.stage_pdf, file)
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(key, pool.submit(app.get, key).result(timeout=3)["item_id"])
+                other = pool.submit(app.stage_pdf, file).result(timeout=3)
+            finally:
+                resume.set()
+            late = first.result(timeout=5)
+        self.assertTrue(late["duplicate"])
+        self.assertEqual(other["item_id"], late["item_id"])
+        self.assertEqual(2, len(app.list_inbox()))
+        self.assertEqual(2, len(list((self.workspace / "inbox").iterdir())))
+
+    def test_interruption_on_either_side_of_replacement_record_keeps_committed_bytes(self):
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                workspace = self.root / f"replace-{committed}"
+                workspace.mkdir()
+                app = IngestionApplication(workspace, parser=ValidParser(), writer_id="host-a")
+                key = app.stage_pdf(self.pdf)["item_id"]
+                app.confirm(key, services=["mineru"], purpose="register source", scope="ingestion")
+                root = workspace / "inbox" / key
+                replacement = self.root / "new.pdf"
+                replacement.write_bytes(b"%PDF-1.4\nnew\n")
+                write = app._write
+
+                def interrupt(*args):
+                    if committed:
+                        write(*args)
+                    raise SystemExit("interrupted")
+
+                with patch.object(app, "_write", side_effect=interrupt), self.assertRaises(SystemExit):
+                    app.update_staged(key, source=replacement)
+                self.assertEqual(replacement.read_bytes(), (root / "source.pdf").read_bytes())
+                reopened = IngestionApplication(workspace, parser=ValidParser(), writer_id="host-a")
+                expected = replacement if committed else self.pdf
+                self.assertEqual(expected.read_bytes(), (root / "source.pdf").read_bytes())
+                self.assertEqual(expected.name, reopened.get(key)["file_name"])
+                self.assertEqual({"item.json", "source.pdf"}, {path.name for path in root.iterdir()})
+                if committed:
+                    reopened.confirm(key, services=["mineru"], purpose="register source", scope="ingestion")
+                self.assertEqual("completed", reopened.process(key, request_id="publish")["status"])
+
+    def test_failed_replacement_keeps_the_confirmed_original_and_can_still_publish(self):
+        app = IngestionApplication(self.workspace, parser=ValidParser(), writer_id='host-a')
+        key = app.stage_pdf(self.pdf, topic_title='Systems')['item_id']
+        confirmed = app.confirm(key, services=['mineru'], purpose='register source', scope='ingestion')
+        root = self.workspace / 'inbox' / key
+        replacement = self.root / 'another.pdf'
+        replacement.write_bytes(b'%PDF-1.4\nanother\n')
+        with self.assertRaises(WorkspaceError):
+            app.update_staged(key, source=replacement, topic_title='  ')
+        self.assertEqual(self.pdf.read_bytes(), (root / 'source.pdf').read_bytes())
+        for file in (replacement, self.root / 'other.md'):
+            if file.suffix == '.md':
+                file.write_text('# Another source\n\nSome text.', encoding='utf8')
+            with patch.object(app, '_write', side_effect=OSError('disk full')), self.assertRaises(OSError):
+                app.update_staged(key, source=file)
+            self.assertEqual(confirmed, app.get(key))
+            self.assertEqual(self.pdf.read_bytes(), (root / 'source.pdf').read_bytes())
+            self.assertEqual({'item.json', 'source.pdf'}, {path.name for path in root.iterdir()})
+        self.assertEqual('completed', app.process(key, request_id='publish-original')['status'])
 
     def test_only_changed_progress_is_persisted(self):
         counts = []
@@ -639,6 +728,7 @@ class IngestionApplicationTests(unittest.TestCase):
 
         SourceLibrary(self.workspace).create_topic("Recovered", topic_id="missing-topic")
         recovered = app.continue_run(first["item_id"], request_id="attachment-retry")
+        self.assertNotIn("topic_error", recovered)
         self.assertEqual(("completed", "reused", "attached"), (
             recovered["status"], recovered["document_status"], recovered["topic_status"]
         ))
@@ -1014,6 +1104,61 @@ class IngestionApplicationTests(unittest.TestCase):
         self.assertEqual(1, parser.calls)
         self.assertNotIn("checkpoint", result["run"]["steps"]["parse"])
 
+    def test_placeholder_after_interrupted_transfer_never_auto_retries_or_resumes(self):
+        class PartialSubmission:
+            def __init__(self, kind):
+                self.kind = kind
+                self.calls = 0
+
+            def parse(self, source, candidate, *, checkpoint):
+                self.calls += 1
+                checkpoint({"reference_kind": self.kind, "reference_id": "submission"})
+                raise IngestionExternalError("network", "connection lost", transient=True)
+
+            def resume(self, *args, **kwargs):
+                raise AssertionError("a submission placeholder cannot identify a remote task")
+
+        for kind in ("local_submission_unknown", "remote_submission_unknown"):
+            with self.subTest(kind=kind):
+                parser = PartialSubmission(kind)
+                self.pdf.write_bytes(b"%PDF-1.7\n" + kind.encode())
+                app = IngestionApplication(self.workspace, parser=parser, writer_id="host-a")
+                item = app.stage_pdf(self.pdf)
+                app.confirm(item["item_id"], services=["mineru"], purpose="register source", scope="ingestion")
+                result = app.process(item["item_id"], request_id="submit-" + kind)
+                self.assertEqual("status_check_required", result["status"])
+                self.assertFalse(result["remote_reference"])
+                self.assertTrue(result["resubmit_risk"]["choice_id"])
+                with self.assertRaises(WorkspaceError) as err:
+                    app.continue_run(item["item_id"], request_id="retry-" + kind)
+                self.assertEqual("ingestion_resubmission_required", err.exception.error_id)
+                self.assertEqual(1, parser.calls)
+
+    def test_restart_during_submission_exposes_the_risk_before_any_retry(self):
+        class Crashed(ValidParser):
+            def parse(self, source, candidate, *, checkpoint):
+                self.calls += 1
+                if self.calls == 1:
+                    checkpoint({"reference_kind": "remote_submission_unknown", "reference_id": "submission"})
+                    raise SystemExit()
+                return super().parse(source, candidate)
+
+        parser = Crashed()
+        app = IngestionApplication(self.workspace, parser=parser, writer_id="host-a")
+        key = app.stage_pdf(self.pdf)["item_id"]
+        app.confirm(key, services=["mineru"], purpose="register source", scope="ingestion")
+        with self.assertRaises(SystemExit):
+            app.process(key, request_id="before-crash")
+        app = IngestionApplication(self.workspace, parser=parser, writer_id="host-b")
+        recovered = app.get(key)
+        self.assertEqual("status_check_required", recovered["status"])
+        self.assertFalse(recovered["remote_reference"])
+        with self.assertRaises(WorkspaceError):
+            app.continue_run(key, request_id="after-crash")
+        self.assertEqual(1, parser.calls)
+        result = app.resubmit(key, request_id="explicit", risk_choice_id=recovered["resubmit_risk"]["choice_id"])
+        self.assertEqual("completed", result["status"])
+
     def test_resubmit_requires_an_explicit_current_risk_choice(self):
         parser = AcceptanceUnknownParser(unknown_failures=1)
         app = IngestionApplication(self.workspace, parser=parser, writer_id="host-a")
@@ -1335,6 +1480,38 @@ class IngestionApplicationTests(unittest.TestCase):
 
         self.assertEqual(("cancelled", "candidate_retained"), (result["status"], result["document_status"]))
         self.assertFalse((self.workspace / "sources").exists())
+
+    def test_slow_stop_cannot_hold_the_inbox_or_revert_a_recovered_document(self):
+        parser = BlockingParser()
+        stop_started, stop_release, stop_finished = (threading.Event() for _ in range(3))
+        def blocked_stop(checkpoint):
+            stop_started.set()
+            stop_release.wait(8)
+            stop_finished.set()
+            return True
+        parser.cancel = blocked_stop
+        app = IngestionApplication(self.workspace, parser=parser, writer_id="host-a")
+        key = app.stage_pdf(self.pdf)["item_id"]
+        app.confirm(key, services=["mineru"], purpose="register source", scope="ingestion")
+        worker = threading.Thread(target=app.process, args=(key,), kwargs={"request_id": "slow"})
+        worker.start()
+        try:
+            self.assertTrue(parser.started.wait(3))
+            stopped = app.cancel(key)
+            self.assertTrue(stop_started.wait(1))
+            self.assertFalse(stop_finished.is_set())
+            self.assertEqual("stop_unknown", stopped["remote_status"])
+            self.assertEqual("cancelled", app.get(key)["status"])
+            parser.release.set()
+            worker.join(5)
+            self.assertEqual("completed", app.continue_run(key, request_id="after-stop")["status"])
+        finally:
+            parser.release.set()
+            stop_release.set()
+            worker.join(5)
+        self.assertTrue(stop_finished.wait(1))
+        self.assertEqual("completed", app.cancel(key)["status"])
+        self.assertNotIn("cancel_error", app.get(key))
 
     def test_codex_configuration_never_gates_or_invalidates_default_ingestion(self):
         """T26: a configured or unavailable Codex never joins default ingestion.

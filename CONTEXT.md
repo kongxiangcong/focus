@@ -50,7 +50,7 @@ _Avoid_: Learning object, assessment subject, knowledge item
 _Avoid_: Reading Source, duplicate parsing task
 
 **Ingestion**:
-将来源原件及通过校验的 Parser Bundle 发布到 Source Library 的过程；不以图片存在、AI 审核、Reading Plan 或博客完成为前提。文档发布与所请求的 Topic 关联分别报告结果。
+将来源原件及通过校验的 Parser Bundle 发布到 Source Library 的过程。链接须在创建 Inbox Item 前完成[内容与标题核验](docs/adr/0036-verify-public-links-before-staging.md)。文件和已核验的链接共用发布流程，发布无需额外的模型审核、Reading Plan 或博客。文档发布与所请求的 Topic 关联分别报告结果。
 _Avoid_: Reading Preparation, AI quality certification, Topic attachment
 
 **Paper Source**:

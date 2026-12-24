@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .source_provenance import SOURCE_ORIGINALS, reuse_bundle_reads
+from .workspace_documents import read_document_bytes
 from .reading_workspace import (
     WorkspaceError,
     _read_document,
@@ -285,9 +286,9 @@ class SourceLibrary:
                 topic["sources"].append(source_id)
 
         registration = sources_root / f".{source_id}.{uuid.uuid4().hex}.staging"
-        snapshots = {state_path: state_path.read_bytes() if state_path.is_file() else None}
+        snapshots = {state_path: read_document_bytes(state_path) if state_path.is_file() else None}
         if topic_path is not None:
-            snapshots[topic_path] = topic_path.read_bytes() if topic_path.is_file() else None
+            snapshots[topic_path] = read_document_bytes(topic_path) if topic_path.is_file() else None
         installed = False
         try:
             registration.mkdir()
@@ -472,11 +473,24 @@ class SourceLibrary:
             result.append({'topicId': topic['topic_id'], 'title': topic['title'], 'sourceIds': topic['sources']})
         return result
 
+    def _check_layout(self):
+        if any((self.workspace / 'papers').glob('*/parser-bundle')):
+            raise WorkspaceError('legacy_workspace_layout', '旧 papers/ 目录需要先迁移到 sources/；未自动移动或复制资产。')
+
+    def source_titles(self) -> list[dict[str, Any]]:
+        """Snapshot consumers need source identities and labels, not per-plan records."""
+        self._check_layout()
+        result = []
+        for source in self.sources():
+            sid = source['source_id']
+            self._scan_source(sid)
+            result.append({'sourceId': sid, 'title': source['title'], 'shortName': source['short_name']})
+        return result
+
     @reuse_bundle_reads()
     def overview(self, *, index: LibraryOverviewIndex | None = None) -> list[dict[str, Any]]:
         from .reading_workspace import WorkspaceCore, _read_chunk_records, _read_reading_record
-        if any((self.workspace / 'papers').glob('*/parser-bundle')):
-            raise WorkspaceError('legacy_workspace_layout', '旧 papers/ 目录需要先迁移到 sources/；未自动移动或复制资产。')
+        self._check_layout()
         state_path = self.workspace / 'state.json'
         state = _read_document(state_path, {'sources': {}})
         topics = self.topics()

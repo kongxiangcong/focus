@@ -2,6 +2,7 @@
 import http.client
 import json
 import threading
+from pathlib import Path
 from unittest.mock import patch
 
 import unittest
@@ -15,6 +16,73 @@ class LibraryHostTests(unittest.TestCase):
     setUp = test_web_host.WebHostTests.setUp
     tearDown = test_web_host.WebHostTests.tearDown
     finish = test_web_host.WebHostTests.finish
+
+    def test_transient_state_lock_recovers_in_snapshot_and_reader_projection(self):
+        read = Path.read_bytes
+        state = self.workspace / 'state.json'
+        expected = self.host.snapshot()
+        for project in [self.host.snapshot, self.host.core.window]:
+            self.host._snapshot_cache = None
+            attempts = []
+
+            def occupied(path):
+                if path == state:
+                    attempts.append(path)
+                    if len(attempts) < 3:
+                        raise PermissionError('Windows sharing violation')
+                return read(path)
+
+            with self.subTest(project=project.__name__), patch.object(Path, 'read_bytes', occupied):
+                actual = project()
+                self.assertGreaterEqual(len(attempts), 3)
+                self.assertEqual(expected['readingRevision'], actual['readingRevision'])
+                self.assertEqual(expected['source']['sourceId'], actual['source']['sourceId'])
+
+    def test_normal_projection_defers_overview_but_import_still_validates(self):
+        self.host._snapshot_cache = None
+        with patch.object(SourceLibrary, 'overview', side_effect=WorkspaceError('invalid', 'bad plan')):
+            self.host.snapshot()
+            with self.assertRaises(WorkspaceError):
+                self.host.snapshot(validate_library=True)
+            with self.assertRaises(WorkspaceError):
+                self.host.library_sources()
+
+    def test_only_matching_late_figures_refresh_a_published_page(self):
+        page, window = self.host.event_snapshot()
+        sid, version = window['source']['sourceId'], window['sourceBundleVersion']
+        groups = [{'number': '1'}]
+        for key in [('another-paper', version), (sid, 'other-version')]:
+            self.host.figure_recovery.groups[key] = groups
+            self.host._figures_ready()
+            self.assertEqual(page, self.host.page_generation)
+        self.host.figure_recovery.groups[sid, version] = groups
+        self.host._figures_ready()
+        self.assertNotEqual(page, self.host.page_generation)
+        with patch.object(type(self.host), '_project_snapshot', side_effect=AssertionError('unexpected rebuild')):
+            new_page, updated = self.host.event_snapshot()
+        self.assertEqual(groups, updated['figureGroups'])
+        self.assertEqual(self.host.generation, updated['revision'])
+        self.assertIsNone(self.host.text_event(page, window['revision']))
+        self.host._figures_ready()
+        self.assertEqual(new_page, self.host.page_generation)
+
+    def test_figures_arriving_during_first_projection_do_not_restart_it(self):
+        self.host._snapshot_cache = None
+        service = type(self.host)
+        original = service._project_snapshot
+        groups = [{'number': '2'}]
+        def arrive(view):
+            window = original(view)
+            key = window['source']['sourceId'], window['sourceBundleVersion']
+            self.host.figure_recovery.groups[key] = groups
+            self.host._figures_ready()
+            return window
+        with patch.object(service, '_project_snapshot', autospec=True, side_effect=arrive) as project:
+            received = self.host.event_snapshot()[1]['figureGroups']
+            self.assertEqual(groups, received)
+            received[0]['number'] = 'edited'
+            self.assertEqual('2', groups[0]['number'])
+            project.assert_called_once()
 
     def test_library_projects_existing_assets_in_place(self):
         state = (self.workspace / 'state.json').read_bytes()

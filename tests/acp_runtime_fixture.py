@@ -156,7 +156,10 @@ def run(transport, log_path):
                 mcp = McpClient(servers[0], stack)
                 assert mcp.transport == transport
                 offered = mcp.rpc('tools/list', {})['tools']
-                assert len(offered) == (1 if probe else 3)
+                expected = {"focus"} if probe else {"focus", "focus_user_input", "focus_confirm"}
+                if not probe and os.environ.get("FOCUS_ANSWER_VISUALS", "1") == "1":
+                    expected.add("focus_illustrate")
+                assert {tool["name"] for tool in offered} == expected
                 line_number = 1 if probe else 4
                 update(sessionUpdate='tool_call', toolCallId='read-source', title='Read the source',
                        kind='read', status='in_progress')

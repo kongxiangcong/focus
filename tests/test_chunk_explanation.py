@@ -101,7 +101,7 @@ class ExplanationHostTests(ReadingFixture, unittest.TestCase):
         state = (self.workspace/'state.json').read_bytes()
         result = self.start()
         backend = self.backends.get(timeout=3)
-        self.assertTrue(backend.bounded_submission)
+        self.assertIsNotNone(backend.deadline)
         backend.events.put(dict(method='message/completed',params=dict(itemId='1',text=json.dumps(CONTRACT['valid'][0]))))
         backend.events.put(dict(method='turn/completed',params=dict(status='completed')))
         record = self.wait_event('completed', result['taskId'])['record']
