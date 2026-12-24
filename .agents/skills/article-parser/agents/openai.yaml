@@ -1,4 +1,0 @@
-interface:
-  display_name: "Article Parser"
-  short_description: "Parse PDFs with local-first MinerU auto selection or saved SingleFile HTML locally"
-  default_prompt: "Use $article-parser to parse and register this selected PDF or saved SingleFile HTML into my private FOCUS Source Library."

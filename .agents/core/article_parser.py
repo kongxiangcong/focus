@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core import (
     ParserTask,
@@ -76,7 +76,7 @@ def _finish_pdf(core: WorkspaceCore, task: ParserTask, hosted: Any, timeout: flo
 
 
 def _parse_url(args, hosted):
-    raise ArticleParserError("Save the article as one complete SingleFile .html file and use parse-file.",
+    raise ArticleParserError("Use the FOCUS Library upload dialog to verify a public link, or use parse-file with a complete saved HTML file.",
                              "saved_html_required", recoverable=False)
 
 

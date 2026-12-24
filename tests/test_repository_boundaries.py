@@ -7,7 +7,6 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILLS = ROOT / ".agents" / "skills"
 
 
 def is_git_ignored(candidate: Path) -> bool:
@@ -31,7 +30,7 @@ class RepositoryBoundaryTests(unittest.TestCase):
         ).stdout.splitlines()
 
     def test_article_parser_has_no_publisher_or_capture_adapter(self) -> None:
-        script = (SKILLS / "article-parser" / "scripts" / "article_parser.py").read_text(encoding="utf-8")
+        script = (ROOT / ".agents/core/article_parser.py").read_text(encoding="utf-8")
         prohibited = re.compile(r"zhihu|wechat|weixin|mhtml|playwright|selenium|print[-_ ]?pdf", re.IGNORECASE)
         self.assertIsNone(prohibited.search(script))
 
@@ -127,11 +126,8 @@ class RepositoryBoundaryTests(unittest.TestCase):
                     ".agents/core/local_mineru.py",
                     ".agents/core/mineru.py",
                     # Parser identity binds the published Source to its original.
-                    ".agents/skills/article-parser/scripts/article_parser.py",
+                    ".agents/core/article_parser.py",
                     # Editorial reference auditing fingerprints inspected files.
-                    ".agents/skills/editorial-ui/scripts/audit_reference.py",
-                    ".agents/skills/editorial-ui/scripts/build_starters.py",
-                    ".agents/skills/editorial-ui/tests/test_reference_audit.py",
                     # The clear test fingerprints workspace files to prove no mutation.
                     "tests/test_status_clear_host.py",
                 }:
