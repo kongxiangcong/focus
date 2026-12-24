@@ -92,18 +92,40 @@ export class ReadingScroll {
     this.anchor = { el: button, offset: Math.max(startLine(this.pane),
       Math.min(this.pane.clientHeight - button.offsetHeight, layoutTop(this.pane, button) - this.pane.scrollTop)) };
   };
-  animateTo = (raw: number, done?: () => void) => {
+  animateTo = (raw: number | (() => number), done?: () => void) => {
     this.positionVersion += 1;
     this.cancel(); this.sizeSpacer();
-    const top = Math.max(0, Math.min(raw, this.pane.scrollHeight - this.pane.clientHeight));
+    // Earlier code blocks, images, fonts and notes can reflow while a saved
+    // chapter is opening. Track its element for the duration of the gesture.
+    const destination = () => Math.max(0, Math.min(typeof raw === "function" ? raw() : raw,
+      this.pane.scrollHeight - this.pane.clientHeight));
+    const top = destination();
     const from = this.pane.scrollTop, distance = top - from;
     if (document.documentElement.dataset.reducedMotion === 'true' || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches || Math.abs(distance) < 2) {
-      this.writePosition(top); this.capture(); done?.(); return;
+      this.writePosition(top); this.capture();
+      if (typeof raw === "function") {
+        // Font loading and note placement can change the target over several
+        // layouts. Keep it aligned without tweening, and yield to user input.
+        const deadline = performance.now() + scrollDuration(distance);
+        let previous = top, stable = 0;
+        const settle = (now: number) => {
+          this.sizeSpacer();
+          const target = destination();
+          this.writePosition(target); this.capture();
+          stable = Math.abs(previous - target) < 1 && document.fonts?.status !== "loading" ? stable + 1 : 0;
+          previous = target;
+          if (stable < 2 && now < deadline) this.animation = requestAnimationFrame(settle);
+          else { this.animation = null; done?.(); }
+        };
+        this.animation = requestAnimationFrame(settle);
+      } else done?.();
+      return;
     }
     const start = performance.now();
     const step = (now: number) => {
       const t = Math.min(1, (now - start) / scrollDuration(distance));
-      this.writePosition(from + distance * easeOutQuart(t));
+      const target = typeof raw === "function" ? destination() : top;
+      this.writePosition(from + (target - from) * easeOutQuart(t));
       this.capture();
       if (t < 1) this.animation = requestAnimationFrame(step);
       else { this.animation = null; done?.(); }
@@ -113,12 +135,13 @@ export class ReadingScroll {
   land = (el: HTMLElement) => {
     this.latestDismissed = false; this.backDismissed = false;
     this.heldUntil = 0; this.returnTo = null; this.follow.current = true; this.emit(false, false);
-    this.animateTo(layoutTop(this.pane, el) - startLine(this.pane));
+    this.animateTo(() => this.pane.contains(el) ? layoutTop(this.pane, el) - startLine(this.pane) : this.pane.scrollTop);
   };
   jump = (el: HTMLElement) => {
     this.backDismissed = false;
     this.heldUntil = 0; this.returnTo = this.pane.scrollTop; this.follow.current = false;
-    this.emit(false, true); this.animateTo(layoutTop(this.pane, el) - startLine(this.pane) - 40);
+    this.emit(false, true);
+    this.animateTo(() => this.pane.contains(el) ? layoutTop(this.pane, el) - startLine(this.pane) - 40 : this.pane.scrollTop);
   };
   goBack = () => {
     if (this.returnTo === null) return;

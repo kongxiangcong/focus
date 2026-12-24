@@ -96,17 +96,33 @@ function renderedSource(tree: HastNode, document: ReadingDocument) {
       nextBounds = bounds && (start < bounds[0] || end > bounds[1]) ? null : [start, end];
       if (nextBounds) offsets.set(node, nextBounds);
     }
-    node.children?.forEach(child => visit(child, span, nextBounds));
+    node.children?.forEach((child, index, siblings) => {
+      visit(child, span, nextBounds);
+      // Rehype merges the newline of a hard break into the following text
+      // and drops that text node's position. Restore it only for a literal
+      // match inside the same verified parent, never by searching the page.
+      const previous = siblings[index - 1];
+      if (!nextBounds || previous?.tagName !== "br" || child.type !== "text" ||
+          !child.value?.startsWith("\n") || (child as Positioned).position) return;
+      const br = offsets.get(previous);
+      if (!br) return;
+      const from = br[1] - 1, to = from + child.value.length;
+      if (from >= nextBounds[0] && to <= nextBounds[1] && normalized.markdown.slice(from, to) === child.value) {
+        offsets.set(child, [from, to]);
+      }
+    });
   }
   visit(tree);
   const nodes = hastTextNodes(tree), text = nodes.map(n => n.node.value ?? "").join("");
-  function* matches(quote: string, [first, last]: readonly [number, number]) {
+  function* matches(quote: string, [first, last]: readonly [number, number], verifyOffsets = false) {
     if (!quote.trim()) return;
     for (let at = text.indexOf(quote); at !== -1; at = text.indexOf(quote, at + 1)) {
       const touched = nodes.filter(n => n.start < at + quote.length && n.start + (n.node.value?.length ?? 0) > at);
       if (touched.length && touched.every(({ node }) => {
         const span = lines.get(node);
-        return span && span[0] >= first && span[1] <= last;
+        // A text node can span several source lines. Only the citation path
+        // checks the canonical offsets of each touched substring below.
+        return span && (verifyOffsets ? span[0] <= last && first <= span[1] : span[0] >= first && span[1] <= last);
       })) yield { at, touched };
     }
   }
@@ -132,7 +148,7 @@ function resolve(tree: HastNode, document: ReadingDocument, evidence: readonly V
     });
     if (!verified) return no;
     const candidates: number[] = [];
-    for (const { at, touched } of matches(e.quote.exact, e.sourceLines)) {
+    for (const { at, touched } of matches(e.quote.exact, e.sourceLines, true)) {
       // Rendered text can resemble a signed quotation at a different source offset.
       // Require each visible piece to map to its own matching canonical span.
       const mapsToQuote = touched.length && touched.every(({ node, start }) => {

@@ -316,6 +316,8 @@ export interface ReadingPreparation {
   reading_version?: number;
   diagnostics?: readonly ReadingPreparationDiagnostic[];
   resumable?: boolean | null;
+  context_batch?: { completed: number; total: number };
+  check_batch?: { completed: number; total: number };
   document_batch?: {
     index: number;
     total: number;
@@ -461,6 +463,11 @@ export interface LibraryTopic {
 }
 
 export interface IngestionTarget { topicTitle?: string; topicId?: string }
+export interface TransferProgress {
+  stage: "upload" | "download" | "pdf" | "model" | "title" | "extract" | "images" | "stage";
+  completed: number;
+  total: number;
+}
 
 export type IngestionStatus =
   | "awaiting_confirmation"
@@ -597,7 +604,8 @@ export interface ReaderHost {
   deletionImpact?(sourceId: string): Promise<ReaderHostResult<SourceDeletionImpact>>;
   startBatch?(itemIds: readonly string[], requestId: string, generateBlog?: boolean): Promise<ReaderHostResult<ProcessingBatch>>;
   controlBatch?(batchId: string, action: "stop" | "continue" | "cancel-item" | "remove-item" | "retry-item" | "resubmit-item", requestId: string, itemId?: string, riskChoiceId?: string): Promise<ReaderHostResult<ProcessingBatch>>;
-  stageIngestion?(file: File, target: IngestionTarget): Promise<ReaderHostResult<IngestionItem>>;
+  stageLink?(url: string, target: IngestionTarget, signal?: AbortSignal, onProgress?: (value: TransferProgress) => void): Promise<ReaderHostResult<IngestionItem>>;
+  stageIngestion?(file: File, target: IngestionTarget, signal?: AbortSignal, onProgress?: (value: TransferProgress) => void): Promise<ReaderHostResult<IngestionItem>>;
   /** `generateBlog` is the Inbox checkbox: one confirmation, one authorized follow-up. */
   confirmIngestion?(itemId: string, generateBlog?: boolean): Promise<ReaderHostResult<IngestionItem>>;
   startIngestion?(itemId: string, requestId: string): Promise<ReaderHostResult<IngestionItem>>;

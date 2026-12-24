@@ -32,6 +32,37 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+it("keeps the cited page of a split paragraph through reflow until the reader scrolls", async () => {
+  const first = "A paragraph can cross a page. ", second = "It continues here.";
+  const entry = { ...evidence, sourceLines: [1, 1] as const, quote: { exact: second, prefix: first, suffix: "" } };
+  const conversation = [{ ...window.conversation[0], evidence: [entry] }];
+  const host: ReaderHost = {
+    getReadingWindow: async () => readerSuccess({ ...window, conversation }),
+    getSourceDocument: async () => readerSuccess({
+      sourceId: "paper", title: "Paper", bundleVersion: "bundle", lineCount: 1,
+      markdown: first + second, original: { format: "pdf" },
+      pdf: { version: "current-layout", pdfHash: "hash", blocks: [
+        { blockId: "joined", page: 1, sourceLines: [1, 1], offsets: [0, first.length], bbox: null },
+        { blockId: "joined", page: 2, sourceLines: [1, 1], offsets: [first.length, first.length + second.length], bbox: null },
+      ] },
+    }),
+    sourceOriginalUrl: () => "/original.pdf",
+    sendMessage: async () => readerSuccess(window),
+    continueReading: async () => readerSuccess(window),
+  };
+  render(<ConversationReader host={host} />);
+  fireEvent.click(await within(await screen.findByLabelText("文章对话")).findByRole("button", { name: "1" }));
+  const pane = screen.getByLabelText("文章原文");
+  const link = screen.getByRole("link", { name: "打开原件 ↗" });
+  expect(link).toHaveAttribute("href", "/original.pdf?pdfHash=hash#page=2");
+  // The browser moves scrollTop when an earlier image finishes loading.
+  fireEvent.scroll(pane, { target: { scrollTop: 54 } });
+  expect(link).toHaveAttribute("href", "/original.pdf?pdfHash=hash#page=2");
+  fireEvent.wheel(pane, { deltaY: 80 });
+  fireEvent.scroll(pane, { target: { scrollTop: 134 } });
+  expect(link).toHaveAttribute("href", "/original.pdf?pdfHash=hash");
+});
+
 it.each([12, undefined])("locates a verified formula in the source and uses reliable PDF page metadata (%s)", async page => {
   const host: ReaderHost = {
     getReadingWindow: async () => readerSuccess(window),

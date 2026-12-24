@@ -12,6 +12,43 @@ function fixture() {
 }
 afterEach(() => { document.body.innerHTML = ''; delete document.documentElement.dataset.reducedMotion; vi.restoreAllMocks(); });
 describe('reading scroll', () => {
+  it('corrects a reduced-motion landing after the first layout without animating', () => {
+    document.documentElement.dataset.reducedMotion = 'true';
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(frame => frames.push(frame));
+    const { control, pane, end } = fixture();
+    const chunk = document.createElement('article');
+    pane.insertBefore(chunk, end);
+    let top = 1400;
+    Object.defineProperty(chunk, 'offsetTop', { get: () => top });
+    control.land(chunk);
+    expect(pane.scrollTop).toBe(top - startLine(pane));
+    top = 1150;
+    frames.shift()!(16);
+    expect(pane.scrollTop).toBe(top - startLine(pane));
+    top = 1550;
+    for (const now of [32, 48, 64]) frames.shift()!(now);
+    expect(pane.scrollTop).toBe(top - startLine(pane));
+    expect(frames).toHaveLength(0);
+    control.dispose();
+  });
+  it('lands on the saved chunk when earlier content reflows during navigation', () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(frame => frames.push(frame));
+    vi.spyOn(performance, 'now').mockReturnValue(0);
+    const { control, pane, end } = fixture();
+    const chunk = document.createElement('article');
+    pane.insertBefore(chunk, end);
+    let top = 1200;
+    Object.defineProperty(chunk, 'offsetTop', { get: () => top });
+    control.land(chunk);
+    frames.shift()!(100);
+    top = 1860;
+    frames.shift()!(600);
+    expect(pane.scrollTop).toBe(1860 - startLine(pane));
+    expect(frames).toHaveLength(0);
+    control.dispose();
+  });
   it('samples on startup and while holding a position, then leaves no idle frame queued', () => {
     let pending: FrameRequestCallback[] = [];
     vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(frame => pending.push(frame));

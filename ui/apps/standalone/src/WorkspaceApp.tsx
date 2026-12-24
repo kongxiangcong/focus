@@ -2,7 +2,7 @@ import { createPortal } from "react-dom";
 import { Fragment } from "react";
 import { NavigationResize } from "./NavigationResize";
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createReaderId, type ChunkExplanationEvent, type BlogArtifactName, type BlogArtifactStatus, type BlogRegenerationTarget, type BlogStatus, type IngestionItem, type ProcessingBatch, type SourceDeletionImpact, type LibrarySource, type LibraryTopic, type ReaderHost, type ReaderHostResult, type ReadingPreparationDiagnostic, type ReadingVersion, type ReadingWindow } from "@focus/reader-contracts";
+import { createReaderId, type ChunkExplanationEvent, type BlogArtifactName, type BlogArtifactStatus, type BlogRegenerationTarget, type BlogStatus, type IngestionItem, type TransferProgress, type ProcessingBatch, type SourceDeletionImpact, type LibrarySource, type LibraryTopic, type ReaderHost, type ReaderHostResult, type ReadingPreparationDiagnostic, type ReadingVersion, type ReadingWindow } from "@focus/reader-contracts";
 import { FocusReader, AgentControls, readingFontSizes, preparationDiagnosticText, preparationFailed as hasPreparationFailure, preparationResumable, selectedReadingReady, preparationStageCount, preparationStepText, preparationText, useEvidenceNavigation, BookOpen, ChatBubble, DocText, ReaderConfirmation, type ReaderConfirmationInput, type ReadingMode } from "@focus/reader-ui";
 import { BackendSetupPanel } from "./BackendSetupPanel";
 import { WorkspaceSelection } from './WorkspaceSelection';
@@ -48,6 +48,18 @@ function PreparationFindings({ findings }: { findings?: readonly ReadingPreparat
     <li key={`${finding.stage}:${finding.chunk_id}:${finding.source_lines}:${finding.category}:${finding.disposition}:${finding.message}`}>
       {preparationDiagnosticText(finding)}
     </li>)}</ul>;
+}
+
+function linkProgressText(progress: TransferProgress | null) {
+  switch (progress?.stage) {
+    case "pdf": return "正在检查 PDF 是否完整可读…";
+    case "model": return "模型正在核验正文和标题…";
+    case "title": return "正在核对论文标题…";
+    case "extract": return "正在提取文章正文…";
+    case "images": return `正在保存正文图片，已完成 ${progress.completed}/${progress.total}…`;
+    case "stage": return "正在保存已核验的内容…";
+    default: return "正在获取链接内容…";
+  }
 }
 
 export function WorkspaceApp({ host }: { host: ReaderHost }) {
@@ -153,6 +165,10 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   const [deletionImpact, setDeletionImpact] = useState<SourceDeletionImpact | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState<LibrarySource | null>(null);
   const [resetConfirmation, setResetConfirmation] = useState<ReaderConfirmationInput | null>(null);
+  const [uploadUrl, setUploadUrl] = useState("");
+  const transfer = useRef<AbortController | null>(null);
+  const [transferProgress, setTransferProgress] = useState<TransferProgress | null>(null);
+  const [uploadIndex, setUploadIndex] = useState(0);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<readonly File[]>([]);
   const [batches, setBatches] = useState<readonly ProcessingBatch[]>([]);
@@ -427,7 +443,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   }
   function preparationStage(sourceId: string, stage: string) {
     const prepared = view?.preparations?.[sourceId];
-    return prepared?.document_batch && prepared.status === "running" ? preparationText(prepared) : preparationStepText(stage);
+    return (prepared?.document_batch || prepared?.context_batch || prepared?.check_batch) && prepared.status === "running" ? preparationText(prepared) : preparationStepText(stage);
   }
   function taskProgress(item: NonNullable<ReadingWindow["workItems"]>[number]) {
     if (item.kind === "preparation" && item.phase === "running") {
@@ -446,7 +462,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
         {preparationFailed(sourceId) && prepared.attempt && host.dismissPreparation && <button className="preparation-dismiss" aria-label="关闭准备阅读提示" title="关闭这次状态提示" onClick={() => void dismissPreparation(sourceId)}>×</button>}
       </div>
       {showFindings && <PreparationFindings findings={prepared.diagnostics} />}
-      {preparationFailed(sourceId) && (host.resumePreparation || host.replanSource) && <button disabled={!!busy || active} onClick={() => void retryPreparation(sourceId)}>{prepared.document_batch?.completed ? "从断点重试" : "重试"}</button>}
+      {preparationFailed(sourceId) && (host.resumePreparation || host.replanSource) && <button disabled={!!busy || active} onClick={() => void retryPreparation(sourceId)}>{prepared.document_batch?.completed || prepared.context_batch?.completed || prepared.check_batch?.completed ? "从断点重试" : "重试"}</button>}
     </section>;
   }
   async function enterReading(sourceId: string) {
@@ -689,16 +705,31 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
   const markdownOnly = selectedFiles.length > 0 && selectedFiles.every(file => ingestionFormat(file.name) === "Markdown");
   const generateUploadBlog = !markdownOnly;
   async function uploadAndStart() {
-    if (locked.current || !selectedFiles.length || !host.stageIngestion || !host.startBatch) return;
+    const url = uploadUrl.trim();
+    if (locked.current || !(url || selectedFiles.length) || !host.stageIngestion || !host.startBatch) return;
+    if (url && (!host.stageLink || selectedFiles.length)) return;
     const files = [...selectedFiles], topicTitle = uploadTopic.trim();
-    locked.current = true; setBusy("开始处理"); setError(""); setNotice("");
+    const controller = new AbortController();
+    transfer.current = controller;
+    locked.current = true; setBusy(url ? "核验链接" : "上传文件"); setError(""); setNotice(""); setRetryAction(null);
     try {
       const ids: string[] = [];
       const duplicates: IngestionItem[] = [];
       const failures: {file: File; message: string}[] = [];
-      for (const file of files) {
-        const staged = await host.stageIngestion(file, { ...(topicTitle ? { topicTitle } : {}) });
-        if (!staged.ok) { failures.push({ file, message: staged.error.message }); continue; }
+      const target = topicTitle ? { topicTitle } : {};
+      for (const [index, file] of (url ? [null] : files).entries()) {
+        setUploadIndex(index + 1);
+        setTransferProgress(null);
+        const report = (value: TransferProgress) => {
+          if (transfer.current === controller && !controller.signal.aborted) setTransferProgress(value);
+        };
+        const staged = file ? await host.stageIngestion(file, target, controller.signal, report)
+          : await host.stageLink!(url, target, controller.signal, report);
+        if (controller.signal.aborted) return;
+        if (!staged.ok) {
+          if (!file) { setError(staged.error.message); return; }
+          failures.push({ file, message: staged.error.message }); continue;
+        }
         replaceInbox(staged.value);
         const unsubmitted = staged.value.status === "awaiting_confirmation" && !staged.value.topicId &&
           (staged.value.topicTitle ?? "") === topicTitle;
@@ -708,7 +739,9 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
         }
         if (!ids.includes(staged.value.itemId)) ids.push(staged.value.itemId);
       }
+      transfer.current = null;
       if (ids.length) {
+        setBusy("开始处理");
         const started = await identified(`upload:${ids.join(",")}`, id => host.startBatch!(ids, id, generateUploadBlog));
         if (!started.ok) { setError(started.error.message); return; }
       }
@@ -718,11 +751,17 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
         setError(failures.map(({ file, message }) => file.name + "：" + message).join("；"));
         return;
       }
-      setUploadOpen(false); setSelectedFiles([]);
+      setUploadOpen(false); setSelectedFiles([]); setUploadUrl("");
       if (duplicates.length) await revealIngestion(duplicates);
       else await refresh(true);
-    } catch (e) { setError(String(e)); }
-    finally { locked.current = false; setBusy(""); }
+    } catch (e) { if (!controller.signal.aborted) setError(String(e)); }
+    finally { transfer.current = null; locked.current = false; setBusy(""); }
+  }
+  function cancelUpload() {
+    if (busy && !transfer.current) return;
+    transfer.current?.abort();
+    setUploadOpen(false);
+    setError("");
   }
   function selectUploadFiles(selected: readonly File[]) {
     if (selected.some(file => !ingestionFormat(file.name))) {
@@ -730,6 +769,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
       return false;
     }
     setSelectedFiles(selected);
+    setUploadUrl("");
     setError("");
     return true;
   }
@@ -989,7 +1029,7 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
           view: !unifiedReading || view?.source.sourceId === selection.current.sourceId ? view : null,
           generation, explanationListener, isCurrent: isCurrentSelection, accept: acceptView,
         }} fullscreen={readingFullscreen} onFullscreenChange={setReadingFullscreen} /></div>}
-    {route === "/library" && <LibraryPage {...{ batches, scoped, statusFilter, setStatusFilter, sourcesFailed, refresh, statusFor, taskInbox, taskBatches, statusText, itemStatusText, continueInbox, controlBatch, sources, unfiledCount, sortingReason, reorderTopic, dragging, setDragging, uploadDisabled, chooseUpload, selectedTopic, managementBusy, host, openManagement, topics, topic, filtered, libraryView, setLibraryView, query, setQuery, setTopic, loading: loading || waitingForCursor, view, preparationHidden, blogs, setBlogViewer, busy, active, enterReading, preparationFailed, retryPreparation, refreshBlog, moreSource, setMoreSource, moveSource, requestReadingReset, confirmDelete, preparationNotice, activateCandidate, blogArtifacts, blogStatusText, generateBlog, cancelBlog, regenerateBlog, blogRetryLabel }} onTasks={() => setTaskDetails(true)} />}
+    {route === "/library" && <LibraryPage {...{ uploadOpen, batches, scoped, statusFilter, setStatusFilter, sourcesFailed, refresh, statusFor, taskInbox, taskBatches, statusText, itemStatusText, continueInbox, controlBatch, sources, unfiledCount, sortingReason, reorderTopic, dragging, setDragging, uploadDisabled, chooseUpload, selectedTopic, managementBusy, host, openManagement, topics, topic, filtered, libraryView, setLibraryView, query, setQuery, setTopic, loading: loading || waitingForCursor, view, preparationHidden, blogs, setBlogViewer, busy, active, enterReading, preparationFailed, retryPreparation, refreshBlog, moreSource, setMoreSource, moveSource, requestReadingReset, confirmDelete, preparationNotice, activateCandidate, blogArtifacts, blogStatusText, generateBlog, cancelBlog, regenerateBlog, blogRetryLabel }} onTasks={() => setTaskDetails(true)} />}
     {route === "/settings" && <main className="settings-page">
       <div className="settings-shell">
         <nav className="settings-toc" aria-label="设置分组">
@@ -1074,13 +1114,31 @@ export function WorkspaceApp({ host }: { host: ReaderHost }) {
         <button type="submit" className={management?.kind === "delete" ? "workspace-danger-action" : undefined} disabled={managementBusy || (management?.kind !== "delete" && (!managementTitle.trim() || (management?.kind === "source" && !managementDisplayTitle.trim())))}>{management?.kind === "delete" ? "确认删除专题" : "保存"}</button>
       </form>
     </dialog>
-    <dialog className="workspace-confirm workspace-upload" ref={uploadDialog} onCancel={() => setUploadOpen(false)}>
+    <dialog className="workspace-confirm workspace-upload" ref={uploadDialog} onCancel={e => { e.preventDefault(); cancelUpload(); }}>
       <form onSubmit={e => { e.preventDefault(); void uploadAndStart(); }}>
         <h2>上传材料</h2>
         <UploadTopicPicker topics={topics} value={uploadTopic} onChange={setUploadTopic} disabled={!!busy} />
-        <label className="upload-file">{selectedFiles.map(f => f.name).join("、") || "PDF / HTML / Markdown"}<input aria-label="上传材料" type="file" multiple disabled={!!busy} accept=".pdf,.html,.md,.markdown,application/pdf,text/html,text/markdown" onChange={e => selectUploadFiles(Array.from(e.target.files ?? []))} /></label>
+        {host.stageLink && <label>文章或论文链接
+          <input type="url" placeholder="粘贴 arXiv、文章或博客链接" value={uploadUrl}
+            disabled={!!busy || !!selectedFiles.length} onChange={e => { setUploadUrl(e.target.value); setError(""); }} />
+          {uploadUrl.trim() && <small>模型将核验标题和正文片段。仅在确认可获取全文后导入。</small>}
+        </label>}
+        {!uploadUrl.trim() && <label className="upload-file">{selectedFiles.map(f => f.name).join("、") || "PDF / HTML / Markdown"}<input aria-label="上传材料" type="file" multiple disabled={!!busy} accept=".pdf,.html,.md,.markdown,application/pdf,text/html,text/markdown" onChange={e => selectUploadFiles(Array.from(e.target.files ?? []))} /></label>}
+        {!!selectedFiles.length && host.stageLink && <button type="button" disabled={!!busy} onClick={() => selectUploadFiles([])}>清除文件</button>}
         {error && <p role="alert">{error}</p>}
-        <div className="upload-actions"><button type="button" disabled={!!busy} onClick={() => setUploadOpen(false)}>取消</button><button type="submit" className="workspace-primary" disabled={uploadDisabled || !selectedFiles.length}>{busy ? "开始中…" : (view?.unifiedPreparation || includesPdf) ? "上传并准备阅读" : generateUploadBlog ? "开始解析并生成博客" : "导入 Markdown"}</button></div>
+        {busy === "上传文件" && <p role="status">
+          {transferProgress?.stage === "stage" ? "正在检查第" : "正在上传第"} {uploadIndex}/{selectedFiles.length} 个文件
+          {transferProgress?.stage === "upload" && transferProgress.total > 0 && <span>（{Math.floor(100 * transferProgress.completed / transferProgress.total)}%）</span>}
+          {uploadIndex > 1 ? "，取消后已接收的文件将保留在任务中。" : "…"}
+        </p>}
+        {busy === "核验链接" && <p role="status">{linkProgressText(transferProgress)}</p>}
+        <div className="upload-actions">
+          <button type="button" disabled={!!busy && busy !== "核验链接" && busy !== "上传文件"} onClick={cancelUpload}>取消</button>
+          <button type="submit" className="workspace-primary" disabled={uploadDisabled || !(selectedFiles.length || uploadUrl.trim())}>
+            {busy === "核验链接" ? "核验中…" : busy === "上传文件" ? "上传中…" : busy ? "开始中…" : uploadUrl.trim() ? "核验并导入" :
+              (view?.unifiedPreparation || includesPdf) ? "上传并准备阅读" : generateUploadBlog ? "开始解析并生成博客" : "导入 Markdown"}
+          </button>
+        </div>
       </form>
     </dialog>
     {blogViewer && host.blogUrl && <dialog className="workspace-blog-viewer" ref={blogDialog} aria-labelledby="blog-viewer-title" onCancel={e => { e.preventDefault(); closeBlogViewer(); }}>

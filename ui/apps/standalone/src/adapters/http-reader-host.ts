@@ -9,6 +9,7 @@ import { createReaderId, readerFailure, type CreateSourceNoteInput, type CreateH
   type ProcessingBatch,
   type SourceDeletionImpact,
   type IngestionTarget,
+  type TransferProgress,
   type LibraryTopic,
   type ContinueReadingInput,
   type FinishReadingInput,
@@ -28,6 +29,14 @@ import { createReaderId, readerFailure, type CreateSourceNoteInput, type CreateH
 } from "@focus/reader-contracts";
 
 type Fetch = typeof fetch;
+
+function fileProblem(file: File): ReaderHostResult<never> | undefined {
+  const message = !file.size ? "文件为空，请选择完整的文件。"
+    : file.size > 200 * 1024 * 1024 ? "文件超过 200 MB，请选择较小的文件。"
+    : [...file.name].length > 180 ? "文件名超过 180 个字符，请缩短后上传。"
+    : undefined;
+  if (message) return { ok: false, error: { code: "invalid-request", message, retryable: false } };
+}
 
 function readingVersionQuery(readingVersion?: number) {
   return readingVersion === undefined ? "" : `?readingVersion=${readingVersion}`;
@@ -153,12 +162,13 @@ function decodeIngestionItem(value: unknown): IngestionItem | null {
     typeof item.document_status === "string" && typeof item.topic_status === "string")) return null;
   const error = item.error as Record<string, unknown> | undefined;
   const topicError = item.topic_error as Record<string, unknown> | undefined;
+  const title = item.sourceTitle ?? (item.link as Record<string, unknown> | null)?.title;
   return {
     itemId: item.item_id, fileName: item.file_name, status: item.status as IngestionItem["status"],
     ...(typeof item.dismissed === 'boolean' ? { dismissed: item.dismissed } : {}),
     ...(typeof item.attemptId === "string" ? { attemptId: item.attemptId } : {}),
     ...(["running", "approval", "needs_action", "error"].includes(String(item.phase)) ? { phase: item.phase as IngestionItem["phase"] } : {}),
-    ...(typeof item.sourceTitle === "string" ? { sourceTitle: item.sourceTitle } : {}),
+    ...(typeof title === "string" ? { sourceTitle: title } : {}),
     topicTitle: item.topic_title as string | null, topicId: item.topic_id as string | null,
     sourceId: item.source_id as string | null, documentStatus: item.document_status,
     topicStatus: item.topic_status,
@@ -303,11 +313,47 @@ export class HttpReaderHost implements ReaderHost {
       return { ok: false, error: { code: "invalid-response", message: body.error?.message ?? "Inbox 响应格式错误", retryable: false } };
     } catch (e) { return { ok: false, error: { code: "unavailable", message: String(e), retryable: true } }; }
   }
-  stageIngestion(file: File, target: IngestionTarget): Promise<ReaderHostResult<IngestionItem>> {
+  stageLink(url: string, target: IngestionTarget, signal?: AbortSignal, onProgress?: (value: TransferProgress) => void) {
+    return this.transferRequest("/library/inbox/link", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url, ...target }), signal,
+    }, onProgress);
+  }
+  stageIngestion(file: File, target: IngestionTarget, signal?: AbortSignal, onProgress?: (value: TransferProgress) => void) {
+    const problem = fileProblem(file);
+    if (problem) return Promise.resolve(problem);
     const query = new URLSearchParams({ name: file.name });
     if (target.topicTitle) query.set("topic", target.topicTitle);
     if (target.topicId) query.set("topicId", target.topicId);
-    return this.ingestionRequest(`/library/inbox?${query}`, { method: "POST", body: file });
+    return this.transferRequest(`/library/inbox?${query}`, { method: "POST", body: file, signal }, onProgress);
+  }
+  private async transferRequest(path: string, init: RequestInit, onProgress?: (value: TransferProgress) => void) {
+    if (!onProgress) return this.ingestionRequest(path, init);
+    const id = createReaderId();
+    const headers = new Headers(init.headers);
+    headers.set("X-FOCUS-Transfer", id);
+    const polling = new AbortController();
+    const poll = async () => {
+      if (polling.signal.aborted || init.signal?.aborted) return;
+      try {
+        const response = await this.fetch(`${this.baseUrl}/library/inbox/transfer`, {
+          headers: { "X-FOCUS-Transfer": id }, signal: polling.signal,
+        });
+        const body = await response.json();
+        const value = body?.value;
+        if (!polling.signal.aborted && !init.signal?.aborted && response.ok && body?.ok && value &&
+            ["upload", "download", "pdf", "model", "title", "extract", "images", "stage"].includes(value.stage) &&
+            Number.isSafeInteger(value.completed) && Number.isSafeInteger(value.total) &&
+            value.completed >= 0 && value.completed <= value.total) onProgress(value);
+      } catch { /* A missed progress update must never retry or cancel the upload. */ }
+      if (!polling.signal.aborted && !init.signal?.aborted) timer = setTimeout(poll, 1500);
+    };
+    let timer = setTimeout(poll, 1000);
+    try {
+      return await this.ingestionRequest(path, { ...init, headers });
+    } finally {
+      clearTimeout(timer);
+      polling.abort();
+    }
   }
   confirmIngestion(itemId: string, generateBlog = false): Promise<ReaderHostResult<IngestionItem>> {
     return this.ingestionRequest(`/library/inbox/${encodeURIComponent(itemId)}/confirm`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ generateBlog }) });
@@ -715,6 +761,8 @@ export class HttpReaderHost implements ReaderHost {
   }
 
   async upload(file: File): Promise<ReaderHostResult<ReaderAttachment>> {
+    const problem = fileProblem(file);
+    if (problem) return problem;
     try {
       const response = await this.fetch(`${this.baseUrl}/reader/upload?name=${encodeURIComponent(file.name)}`, {
         method: "POST", body: file,
@@ -722,8 +770,8 @@ export class HttpReaderHost implements ReaderHost {
       const result = await response.json();
       if (result.ok && typeof result.value?.attachmentId === "string" && typeof result.value?.name === "string") return result;
       return { ok: false, error: { code: "invalid-request", message: result.error?.message ?? "上传失败", retryable: false } };
-    } catch (error) {
-      return { ok: false, error: { code: "unavailable", message: String(error), retryable: true } };
+    } catch {
+      return this.transferFailure();
     }
   }
 
@@ -841,6 +889,31 @@ export class HttpReaderHost implements ReaderHost {
     this.lastWindow = window;
   }
 
+  private async transferFailure(signal?: AbortSignal | null): Promise<ReaderHostResult<never>> {
+    // A browser can lose an early rejection while it is still sending a large
+    // file. Check the binding without replaying any part of the upload.
+    if (this.instanceId && !signal?.aborted) {
+      const probe = new AbortController();
+      const cancel = () => probe.abort();
+      const timer = setTimeout(cancel, 2000);
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        const response = await this.fetch(`${this.baseUrl}/reader/workspace`, { signal: probe.signal });
+        const body = await response.json();
+        if (response.ok && body?.ok && (body.value?.bound === false ||
+            (body.value?.workspace?.instanceId && body.value.workspace.instanceId !== this.instanceId))) {
+          return { ok: false, error: { code: "invalid-request", message: "工作区已更换，请重新载入后检查任务。", retryable: false } };
+        }
+      } catch { /* The Host may also be offline. */ }
+      finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+      }
+    }
+    return { ok: false, error: { code: "unavailable",
+      message: signal?.aborted ? "已取消上传。" : "上传连接中断，请检查服务和任务接收状态后重试。", retryable: true } };
+  }
+
   private async ingestionRequest(path: string, init: RequestInit): Promise<ReaderHostResult<IngestionItem>> {
     try {
       const response = await this.fetch(`${this.baseUrl}${path}`, init);
@@ -850,6 +923,7 @@ export class HttpReaderHost implements ReaderHost {
       if (body?.ok === false && typeof body.error?.message === "string") return { ok: false, error: { code: isFailureCode(body.error.code) ? body.error.code : "unknown", message: body.error.message, retryable: body.error.retryable === true } };
       return { ok: false, error: { code: "invalid-response", message: "Inbox 响应格式错误", retryable: false } };
     } catch (error) {
+      if (path === "/library/inbox/link" || path.startsWith("/library/inbox?")) return this.transferFailure(init.signal);
       return { ok: false, error: { code: "unavailable", message: String(error), retryable: true } };
     }
   }

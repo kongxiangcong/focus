@@ -340,8 +340,9 @@ it("appends a verified answer figure, reports display, keeps scroll and hides it
   pane.scrollTop = 123;
   app.emit(enabled);
   expect(await screen.findByRole("figure")).toHaveTextContent("Method");
-  expect(report).toHaveBeenCalledWith({ sourceId: "paper", bundleVersion: "v1", discussionId: "discussion", messageId: "answer",
-    answerRevision: "r1", blockId: "flow", mode: "flow" });
+  // The figure becomes queryable before its display effect has necessarily run.
+  await waitFor(() => expect(report).toHaveBeenCalledWith({ sourceId: "paper", bundleVersion: "v1", discussionId: "discussion", messageId: "answer",
+    answerRevision: "r1", blockId: "flow", mode: "flow" }));
   expect(pane.scrollTop).toBe(123);
   app.emit({ ...enabled, revision: 5, answerVisualsEnabled: false });
   expect(screen.queryByRole("figure")).toBeNull();

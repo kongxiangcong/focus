@@ -12,7 +12,9 @@ export function selectedReadingReady(preparation?: ReadingPreparation) {
 }
 
 export function preparationStageCount(preparation?: ReadingPreparation) {
-  const batch = preparation?.step === "document" ? preparation.document_batch : undefined;
+  const batch = preparation?.step === "document" ? preparation.document_batch :
+    preparation?.step === "check" ? preparation.check_batch :
+    preparation?.step === "context" ? preparation.context_batch : undefined;
   const units = batch ?? (preparation?.step === "translate" ? preparation : undefined);
   if (!units || units.total <= 0) return undefined;
   return { completed: units.completed, total: units.total, unit: batch ? "批" : "段" };

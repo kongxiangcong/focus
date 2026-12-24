@@ -296,7 +296,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
   }, []);
   const [paperLanguage, setPaperLanguage] = useState(() => safeRead(languagePreference));
   const [currentPage, setCurrentPage] = useState<number>();
-  const locatedPage = useRef<{ top: number; page?: number } | null>(null);
+  const locatedPage = useRef<{ top: number; page?: number; evidenceId?: string } | null>(null);
   const position = useRef<(SourcePosition & { fraction: number }) | null>(null);
   const restorePaperPosition = useRef(false);
   const scrollByLanguage = useRef({ original: 0, translation: 0 });
@@ -461,8 +461,18 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
 
   const updateOriginalPage = useCallback((pane: HTMLElement | null = original.current) => {
     if (!document?.pdf || !pane?.clientHeight) return;
-    if (locatedPage.current?.top === pane.scrollTop) {
-      setCurrentPage(locatedPage.current.page);
+    const located = locatedPage.current;
+    // Scroll anchoring can change scrollTop without moving the cited words.
+    // A paragraph spanning two PDF pages has no single line-based page.
+    if (located?.evidenceId && located.top !== pane.scrollTop && !manual.current) {
+      const viewport = pane.getBoundingClientRect();
+      if (evidenceDestinations(pane, located.evidenceId).some(node => {
+        const rect = node.getBoundingClientRect();
+        return node.classList.contains("is-active") && rect.top < viewport.bottom && rect.bottom > viewport.top;
+      })) located.top = pane.scrollTop;
+    }
+    if (located?.top === pane.scrollTop) {
+      setCurrentPage(located.page);
       return;
     }
     locatedPage.current = null;
@@ -631,6 +641,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
     restorePaperPosition.current = false;
     restored.current = true;
     manual.current = true;
+    locatedPage.current = null;
     directoryAnchor.current = null;
   }, [stopNavigation]);
 
@@ -737,7 +748,7 @@ function ReadingSurface({ host, view, setView, visible, fontSize, fullscreen, on
     }
     if (document?.pdf) {
       const page = sourcePdfPage(document.pdf, projection.sourceLines, projection.quoteOffsets);
-      locatedPage.current = { top: pane.scrollTop, page };
+      locatedPage.current = { top: pane.scrollTop, page, evidenceId: id };
       setCurrentPage(page);
     }
     directoryAnchor.current = { top: pane.scrollTop, position: { lines: projection.sourceLines, offset: projection.quoteOffsets?.[0] } };

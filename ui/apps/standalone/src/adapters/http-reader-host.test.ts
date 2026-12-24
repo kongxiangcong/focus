@@ -119,12 +119,95 @@ describe("HttpReaderHost", () => {
     });
   });
 
+  it("rejects empty and oversized files before sending a body or starting progress polling", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const host = new HttpReaderHost({ baseUrl: "", fetch });
+    const empty = new File([], "empty.pdf");
+    const large = new File(["%PDF"], "large.pdf");
+    Object.defineProperty(large, "size", { value: 200 * 1024 * 1024 + 1 });
+    for (const file of [empty, large, new File(["%PDF"], "x".repeat(180) + ".pdf")]) {
+      const message = file === empty ? "文件为空" : file === large ? "200 MB" : "文件名";
+      const error = { ok: false, error: { message: expect.stringContaining(message), retryable: false } };
+      expect(await host.stageIngestion(file, {}, undefined, vi.fn())).toMatchObject(error);
+      expect(await host.upload(file)).toMatchObject(error);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("diagnoses a lost transfer response without ever replaying the upload", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, value: {
+        bound: true, workspace: { instanceId: "switched" },
+      } })));
+    const host = new HttpReaderHost({ baseUrl: "", instanceId: "original", fetch });
+    expect(await host.stageIngestion(new File(["%PDF"], "paper.pdf"), {})).toMatchObject({
+      ok: false, error: { message: expect.stringContaining("工作区已更换"), retryable: false },
+    });
+    expect(fetch.mock.calls.map(([url, init]) => [url, init?.method ?? "GET"])).toEqual([
+      ["/library/inbox?name=paper.pdf", "POST"], ["/reader/workspace", "GET"],
+    ]);
+    const controller = new AbortController();
+    controller.abort();
+    fetch.mockRejectedValueOnce(new TypeError("aborted"));
+    expect(await host.stageLink("https://example.org", {}, controller.signal)).toMatchObject({
+      ok: false, error: { message: "已取消上传。" },
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("posts links as JSON and preserves the rejection message", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(JSON.stringify({
+      ok: false, error: { code: "link_login", message: "需要登录", retryable: false },
+    }), { status: 422 }));
+    const host = new HttpReaderHost({ baseUrl: "http://127.0.0.1:4317", fetch });
+    const signal = new AbortController().signal;
+    const result = await host.stageLink("https://example.org/story", { topicTitle: "研究" }, signal);
+    expect(fetch.mock.calls[0][0]).toBe("http://127.0.0.1:4317/library/inbox/link");
+    expect(fetch.mock.calls[0][1]!.signal).toBe(signal);
+    expect(JSON.parse(fetch.mock.calls[0][1]!.body as string)).toEqual({ url: "https://example.org/story", topicTitle: "研究" });
+    expect(result).toMatchObject({ ok: false, error: { message: "需要登录", retryable: false } });
+  });
+
+  it("tracks a slow upload without repeating it, and stops polling after a rejection", async () => {
+    vi.useFakeTimers();
+    try {
+      let finish!: (result: Response) => void;
+      const progress = { stage: "model", completed: 0, total: 0 };
+      const fetch = vi.fn<typeof globalThis.fetch>()
+        .mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }))
+        .mockRejectedValueOnce(new Error("temporary network error"))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, value: progress })));
+      const report = vi.fn();
+      const host = new HttpReaderHost({ baseUrl: "http://localhost", instanceId: "work", fetch });
+      const pending = host.stageLink("https://example.org/story", {}, undefined, report);
+      await vi.advanceTimersByTimeAsync(2600);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      const id = new Headers(fetch.mock.calls[0][1]?.headers).get("X-FOCUS-Transfer");
+      expect(id).toHaveLength(36);
+      for (const [url, init] of fetch.mock.calls.slice(1)) {
+        expect(url).toBe("http://localhost/library/inbox/transfer");
+        expect(new Headers(init?.headers).get("X-FOCUS-Transfer")).toBe(id);
+        expect(new Headers(init?.headers).get("X-FOCUS-Instance")).toBe("work");
+      }
+      expect(report).toHaveBeenCalledExactlyOnceWith(progress);
+      finish(new Response(JSON.stringify({ ok: false, error: { message: "登录受限" } }), { status: 422 }));
+      expect(await pending).toMatchObject({ ok: false, error: { message: "登录受限" } });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("uses the Inbox API and keeps staging separate from confirmation and processing", async () => {
     const item = { item_id: "abc", file_name: "paper.pdf", status: "awaiting_confirmation", topic_title: null, topic_id: "systems", source_id: null, document_status: "not_started", topic_status: "not_started" };
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(JSON.stringify({ ok: true, value: item })));
     const host = new HttpReaderHost({ baseUrl: "http://127.0.0.1:4317", fetch });
     const pdf = new File(["%PDF"], "paper.pdf", { type: "application/pdf" });
-    await host.stageIngestion(pdf, { topicId: "systems" });
+    const controller = new AbortController();
+    await host.stageIngestion(pdf, { topicId: "systems" }, controller.signal);
+    expect(fetch.mock.calls[0][1]?.signal).toBe(controller.signal);
     await host.confirmIngestion("abc", true);
     await host.processIngestion("abc", "request-1");
     expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
@@ -133,6 +216,17 @@ describe("HttpReaderHost", () => {
       "http://127.0.0.1:4317/library/inbox/abc/process",
     ]);
     expect(JSON.parse(fetch.mock.calls[1][1]!.body as string)).toEqual({ generateBlog: true });
+  });
+
+  it("keeps the verified title separate from the link snapshot's filename", async () => {
+    const item = { item_id: "web", file_name: "Go maps in action.html", status: "awaiting_confirmation",
+      link: { url: "https://go.dev/blog/maps", title: "Go maps in action" }, topic_title: null, topic_id: null,
+      source_id: null, document_status: "not_started", topic_status: "not_started" };
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(JSON.stringify({ ok: true, value: item })));
+    const host = new HttpReaderHost({ baseUrl: "http://127.0.0.1:4317", fetch });
+    expect(await host.stageLink(item.link.url, {})).toMatchObject({ ok: true, value: {
+      fileName: item.file_name, sourceTitle: item.link.title,
+    } });
   });
 
   it("sends generation and artifact retry as POST with the requested IDs", async () => {
