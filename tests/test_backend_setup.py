@@ -129,6 +129,11 @@ class BackendSetupTests(unittest.TestCase):
         process.assert_not_called()
 
     def test_provider_failure_is_actionable_without_echoing_secret_diagnostics(self):
+        from host.backends.base import safe_backend_error
+        missing = safe_backend_error({'codexErrorInfo': 'modelNotFound', 'message': 'secret'})
+        self.assertIn('CLI', missing)
+        self.assertNotIn('secret', missing)
+        self.assertEqual(missing, safe_backend_error(missing))
         binary = self.root / 'dsh.exe'
         binary.touch()
         binary.chmod(0o700)
@@ -250,6 +255,7 @@ class BackendSetupTests(unittest.TestCase):
                 self.assertEqual(['focus'], [tool['name'] for tool in tools])
                 self.assertEqual(['read_range'], tools[0]['inputSchema']['properties']['action']['enum'])
                 self.assertEqual('fixture-model', calls['thread/start']['model'])
+                self.assertEqual('medium', calls['turn/start']['effort'])
                 self.assertEqual('readOnly', calls['turn/start']['sandboxPolicy']['type'])
                 self.assertEqual('never', calls['turn/start']['approvalPolicy'])
                 self.assertTrue(runtime.closed)

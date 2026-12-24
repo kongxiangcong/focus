@@ -179,7 +179,7 @@ class CodexBackend(Backend):
                                                 'cwd': str(self.workspace),
                                                 'approvalPolicy': 'never' if self.purpose in ('connectivity', 'candidate', 'discussion', 'business') else self.approval_policy,
                                                 'sandboxPolicy': policy,
-                                                **({'effort': 'low'} if getattr(self, 'bounded_submission', False) else {})})
+                                                'effort': 'medium'})
         with self._lifecycle_lock:
             if self.closed:
                 raise BackendError('任务已关闭。')

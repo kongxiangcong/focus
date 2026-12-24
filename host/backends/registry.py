@@ -13,6 +13,23 @@ BACKEND_ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,79}\Z')
 ENV_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
 
 
+def _codex_default(fallback):
+    """Resolve the local CLI default at registry creation, without starting Codex."""
+    home = os.getenv('CODEX_HOME') or Path.home() / '.codex'
+    try:
+        try:
+            import tomllib
+        except ImportError:  # Python 3.10
+            import tomli as tomllib
+        with (Path(home).expanduser() / 'config.toml').open('rb') as stream:
+            model = tomllib.load(stream).get('model')
+    except (ImportError, OSError, ValueError):
+        return fallback
+    if isinstance(model, str) and re.fullmatch(r'[a-zA-Z0-9._/-]{1,160}', model):
+        return model
+    return fallback
+
+
 @dataclass(frozen=True)
 class HarnessSpec:
     id: str
@@ -49,6 +66,8 @@ class HarnessSpec:
         if not isinstance(command, list) or not command or any(not isinstance(item, str) or '\0' in item for item in command) or not command[0].strip():
             raise ValueError('command 必须包含程序和有序字符串参数。')
         model = value.get('defaultModel')
+        if builtin and backend_id == 'codex':
+            model = _codex_default(model)
         if model is not None and (not isinstance(model, str) or not model.strip() or len(model) > 160 or '\n' in model or '\r' in model):
             raise ValueError('defaultModel 无效。')
         env = value.get('env', {})

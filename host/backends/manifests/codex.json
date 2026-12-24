@@ -3,7 +3,7 @@
   "label": "Codex",
   "driver": "codex-app-server",
   "command": ["codex", "app-server"],
-  "defaultModel": "gpt-6-astra",
+  "defaultModel": "gpt-6.3-astra",
   "envStrip": ["OPENAI_API_KEY", "CODEX_API_KEY"],
   "capabilities": {
     "authMode": "interactive-oauth",
