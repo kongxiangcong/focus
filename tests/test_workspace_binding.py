@@ -255,6 +255,160 @@ class WorkspaceBindingTests(unittest.TestCase):
                 app.close()
             fixture.tearDown()
 
+    def test_switch_during_response_keeps_old_bytes_and_rejects_next_old_request(self):
+        from host.server import Handler, Server
+        with test_directory() as root:
+            app = Workbench(settings_path=root / 'machine/settings.json')
+            first = app.bind({'mode': 'create', 'path': str(root), 'name': 'first'})
+            headers = {'X-FOCUS-Instance': first['workspace']['instanceId']}
+            sending, release = threading.Event(), threading.Event()
+            original = Handler.end_headers
+
+            def stall(handler):
+                sending.set()
+                release.wait(10)
+                original(handler)
+
+            with Server(('127.0.0.1', 0), app) as server, patch.object(Handler, 'end_headers', stall):
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+                try:
+                    conn.request('POST', '/library/topics', json.dumps({'title': 'first-only'}), headers)
+                    self.assertTrue(sending.wait(5))
+                    self.assertTrue(app.lock.acquire(timeout=1))
+                    app.lock.release()
+                    app.bind({'mode': 'create', 'path': str(root), 'name': 'second'})
+                    release.set()
+                    reply = conn.getresponse()
+                    self.assertEqual(200, reply.status)
+                    self.assertIn(b'first-only', reply.read())
+                    conn.request('POST', '/library/topics', json.dumps({'title': 'stale'}), headers)
+                    reply = conn.getresponse()
+                    self.assertEqual(400, reply.status)
+                    self.assertIn('工作区已更换', reply.read().decode())
+                    self.assertEqual([], app.host.library_topics())
+                finally:
+                    release.set()
+                    conn.close()
+                    server.shutdown()
+                    thread.join(3)
+                    app.close()
+
+    def test_partial_request_rechecks_instance_without_holding_workbench_lock(self):
+        from host.server import Handler, Server
+        with test_directory() as root:
+            app = Workbench(settings_path=root / 'machine/settings.json')
+            first = app.bind({'mode': 'create', 'path': str(root), 'name': 'first'})
+            receiving = threading.Event()
+            read = Handler._read_request
+
+            def observe(handler, limit):
+                receiving.set()
+                return read(handler, limit)
+
+            body = json.dumps({'title': 'first-only'}).encode()
+            with Server(('127.0.0.1', 0), app) as server, patch.object(Handler, '_read_request', observe):
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                try:
+                    conn.putrequest('POST', '/library/topics')
+                    conn.putheader('X-FOCUS-Instance', first['workspace']['instanceId'])
+                    conn.putheader('Content-Length', str(len(body)))
+                    conn.endheaders(body[:1])
+                    self.assertTrue(receiving.wait(3))
+                    self.assertTrue(app.lock.acquire(timeout=1))
+                    app.lock.release()
+                    second = app.bind({'mode': 'create', 'path': str(root), 'name': 'second'})
+                    conn.send(body[1:])
+                    reply = conn.getresponse()
+                    self.assertEqual(400, reply.status)
+                    self.assertIn('工作区已更换', reply.read().decode())
+                    # A truncated transfer must fail even if its prefix parses
+                    # as a complete JSON object.
+                    conn.putrequest('POST', '/library/topics')
+                    conn.putheader('X-FOCUS-Instance', second['workspace']['instanceId'])
+                    conn.putheader('Content-Length', str(len(body) + 2))
+                    conn.endheaders(body)
+                    conn.sock.shutdown(socket.SHUT_WR)
+                    reply = conn.getresponse()
+                    self.assertEqual(400, reply.status)
+                    self.assertIn('传输中断', reply.read().decode())
+                    self.assertEqual([], app.host.library_topics())
+                finally:
+                    conn.close()
+                    server.shutdown()
+                    thread.join(3)
+                    app.close()
+
+    def test_slow_attachment_upload_pins_instance_without_blocking_reads(self):
+        from host.server import Handler, Server
+        with test_directory() as root:
+            app = Workbench(settings_path=root / 'machine/settings.json')
+            first = app.bind({'mode': 'create', 'path': str(root), 'name': 'first'})
+            receiving = threading.Event()
+            business = Handler._business_api
+
+            def observe(handler, method, path):
+                if path == '/reader/upload':
+                    receiving.set()
+                return business(handler, method, path)
+
+            with Server(('127.0.0.1', 0), app) as server, patch.object(Handler, '_business_api', observe):
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                try:
+                    conn.putrequest('POST', '/reader/upload?name=notes.md')
+                    conn.putheader('X-FOCUS-Instance', first['workspace']['instanceId'])
+                    conn.putheader('Content-Length', '9')
+                    conn.endheaders(b'# ')
+                    self.assertTrue(receiving.wait(3))
+                    self.assertTrue(app.lock.acquire(timeout=1))
+                    app.lock.release()
+                    self.assertEqual(1, app.active_uploads)
+                    with self.assertRaises(WorkspaceError):
+                        app.bind({'mode': 'create', 'path': str(root), 'name': 'second'})
+                    conn.send(b'My note')
+                    reply = conn.getresponse()
+                    self.assertEqual(200, reply.status)
+                    self.assertEqual('notes.md', json.loads(reply.read())['value']['name'])
+                    self.assertEqual(0, app.active_uploads)
+                finally:
+                    conn.close()
+                    server.shutdown()
+                    thread.join(3)
+                    app.close()
+
+    def test_in_flight_file_rejection_reaches_the_client_without_staging(self):
+        from host.server import Server
+        with test_directory() as root:
+            app = Workbench(settings_path=root / 'machine/settings.json')
+            app.bind({'mode': 'create', 'path': str(root), 'name': 'first'})
+            with Server(('127.0.0.1', 0), app) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    for path in ('/library/inbox', '/reader/upload'):
+                        with self.subTest(path=path):
+                            conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                            try:
+                                conn.request('POST', path + '?name=paper.pdf', b'%PDF' + bytes(2 * 1024 * 1024),
+                                             {'X-FOCUS-Instance': 'previous-workspace'})
+                                reply = conn.getresponse()
+                                self.assertEqual(400, reply.status)
+                                self.assertIn('工作区已更换', reply.read().decode())
+                            finally:
+                                conn.close()
+                    self.assertEqual([], app.host.ingestion.list_inbox())
+                    self.assertEqual(0, app.active_uploads)
+                    self.assertFalse(list((app.host.workspace / 'uploads').glob('*')))
+                finally:
+                    server.shutdown()
+                    thread.join(3)
+                    app.close()
+
     def test_http_old_instance_and_busy_switch_are_rejected(self):
         from host.server import Server
         with test_directory() as root:

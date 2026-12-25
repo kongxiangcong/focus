@@ -11,7 +11,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from .mineru_artifacts import mineru_artifact_name
-from .source_ir_document import IR_FILE, IR_VERSION, load_source_ir, project_source_blocks
+from .source_ir_document import IR_FILE, IR_VERSION, legacy_pdf_breaks, load_source_ir, project_source_blocks
 from .source_markdown import verbatim_ranges
 from .source_provenance import SOURCE_ORIGINALS, file_digest, quote_fingerprint, text_fingerprint
 
@@ -95,7 +95,8 @@ def align(markdown, pages):
         if not isinstance(page.get('blocks'), list):
             continue
         for block in page['blocks']:
-            if not isinstance(block, dict) or type(block.get('index')) is not int:
+            if (not isinstance(block, dict) or type(block.get('index')) is not int
+                    or block.get('type') == 'page_number'):
                 continue
             boxes = _boxes(block, 'normalized_top_left', (1, 1), 0)
             for fragment in _fragments(block, match_fragment):
@@ -226,6 +227,8 @@ def _legacy_block(block):
 
 
 def _list_block(block):
+    if block.get('type') == 'page_number':
+        return block  # preserve its ordinal, never align the footer to a number in the prose
     content = block.get('content')
     fields = content if isinstance(content, dict) else block
     fragments = []
@@ -236,6 +239,12 @@ def _list_block(block):
         if name == 'list_items' and isinstance(value, list):
             fragments.extend({'type': 'text', 'content': item.get('item_content') if isinstance(item, dict) else item}
                              for item in value)
+        elif name.endswith('_caption') and isinstance(value, list):
+            # V1 lists can contain several plain strings separated by an
+            # image in Markdown. Try the whole caption, then its exact spans
+            # as for V2's structured text. Never infer matches by page order.
+            spans = [{'type': 'text', 'content': item} if isinstance(item, str) else item for item in value]
+            fragments.append({'type': 'text', 'content': spans})
         elif value:
             is_body = name in ('table_body', 'table_content') or (name == 'html' and block.get('type') == 'table')
             fragments.append({'type': 'table_body' if is_body else 'text', 'content': value})
@@ -444,6 +453,25 @@ def project_pdf_layout(bundle, ir, markdown):
     return {'version': version, 'pdfHash': current, 'pages': pages, 'blocks': blocks}
 
 
+def _recover_caption_layout(bundle, markdown, projected):
+    """Recover split captions only if the original archive agrees with the IR."""
+    try:
+        archive = archive_layout(bundle, markdown)
+    except (OSError, ValueError, TypeError, KeyError):
+        return projected
+    def anchor(block):
+        return block['page'], tuple(block['offsets']), tuple(map(tuple, block['bboxes']))
+    # The old aligner also assigned isolated footer numbers to digits in
+    # prose. Every other existing region must still agree down to its boxes.
+    known = {anchor(block) for block in projected['blocks']}
+    required = {anchor(block) for block in projected['blocks']
+                if markdown[slice(*block['offsets'])] != str(block['page'])}
+    recovered = {anchor(block) for block in archive['blocks']}
+    if required and required <= recovered and known != recovered:
+        return archive
+    return projected
+
+
 def layout(bundle: Path, *, markdown=None, source_ir=None):
     content = bundle / 'content.md'
     if markdown is None:
@@ -451,7 +479,10 @@ def layout(bundle: Path, *, markdown=None, source_ir=None):
     if source_ir is None:
         source_ir = load_source_ir(bundle, markdown)
     if source_ir is not None and source_ir['source_kind'] == 'paper_pdf':
-        return project_pdf_layout(bundle, source_ir, markdown)
+        projected = project_pdf_layout(bundle, source_ir, markdown)
+        if projected['blocks'] and legacy_pdf_breaks(source_ir):
+            return _recover_caption_layout(bundle, markdown, projected)
+        return projected
     if (bundle / IR_FILE).is_file():
         # A mismatched IR cannot authorize coordinates from its old parser inputs.
         pdf = bundle / SOURCE_ORIGINALS['paper_pdf']

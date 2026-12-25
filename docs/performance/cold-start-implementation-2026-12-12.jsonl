@@ -1,0 +1,24 @@
+{"test": "old", "run": "before", "calls": 1, "n": 3, "open": 3047, "project": 2021, "total": 3105}
+{"test": "old", "run": "before", "calls": 1, "n": 3, "open": 2996, "project": 1976, "total": 3052}
+{"test": "old", "run": "before", "calls": 1, "n": 3, "open": 3005, "project": 1982, "total": 3061}
+{"test": "old", "run": "before", "calls": 1, "n": 3, "open": 3067, "project": 2035, "total": 3125}
+{"test": "new", "run": "after", "calls": 1, "n": 3, "open": 1702, "project": 1114, "total": 2419}
+{"test": "new", "run": "after", "calls": 1, "n": 3, "open": 2724, "project": 1662, "total": 3462}
+{"test": "new", "run": "after", "calls": 1, "n": 3, "open": 2622, "project": 1596, "total": 3344}
+{"test": "new", "run": "after", "calls": 1, "n": 3, "open": 2676, "project": 1644, "total": 3098}
+{"test": "pair", "run": "base", "calls": 1, "n": 3, "open": 2212, "project": 1555, "total": 2245}
+{"test": "pair", "run": "current", "calls": 1, "n": 3, "open": 1701, "project": 1099, "total": 2135}
+{"test": "pair", "run": "current", "calls": 1, "n": 3, "open": 1956, "project": 1309, "total": 2675}
+{"test": "pair", "run": "base", "calls": 1, "n": 3, "open": 2024, "project": 1434, "total": 2067}
+{"test": "pair", "run": "base", "calls": 1, "n": 3, "open": 2056, "project": 1413, "total": 2104}
+{"test": "pair", "run": "current", "calls": 1, "n": 3, "open": 1693, "project": 1114, "total": 2393}
+{"test": "pair", "run": "current", "calls": 1, "n": 3, "open": 1749, "project": 1126, "total": 2430}
+{"test": "pair", "run": "base", "calls": 1, "n": 3, "open": 2247, "project": 1608, "total": 2292}
+{"test": "browser", "run": "base", "route": "library", "visible": 2803}
+{"test": "browser", "run": "base", "route": "reading", "visible": 4629}
+{"test": "browser", "run": "current", "route": "library", "visible": 2818}
+{"test": "browser", "run": "current", "route": "reading", "visible": 2744}
+{"test": "browser", "run": "current", "route": "library", "visible": 2899}
+{"test": "browser", "run": "current", "route": "reading", "visible": 2832}
+{"test": "browser", "run": "base", "route": "library", "visible": 2986}
+{"test": "browser", "run": "base", "route": "reading", "visible": 4268}

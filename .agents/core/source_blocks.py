@@ -1,9 +1,26 @@
 """Canonical Markdown lines and block bounds shared by the source tools."""
+from functools import cached_property, lru_cache
+
 from .pdf_layout import layout
-from .source_ir_document import load_source_ir, project_source_blocks, project_source_sections
+from .pdf_text_regions import verified_layout
+from .source_ir_document import legacy_pdf_breaks, load_source_ir, project_source_blocks, project_source_sections
 from .source_markdown import MarkdownBlocks, has_readable_text, source_lines
-from .source_provenance import SOURCE_ORIGINALS
+from .source_provenance import SOURCE_ORIGINALS, cached_bundle_read
 from .workspace_errors import WorkspaceError
+
+
+@cached_bundle_read
+def _projection_parser():
+    # The outer context drops the parser after this operation. Bound the
+    # working set even when a library overview visits hundreds of sources.
+    return lru_cache(maxsize=2)(SourceBlocks)
+
+
+def projected_blocks(bundle, markdown=None):
+    """Read-only geometry for windows, references and translation checks."""
+    if markdown is None:
+        markdown = (bundle / 'content.md').read_text(encoding='utf-8', errors='replace')
+    return _projection_parser()(bundle, markdown)
 
 
 class SourceBlocks(MarkdownBlocks):
@@ -15,9 +32,26 @@ class SourceBlocks(MarkdownBlocks):
             ir = load_source_ir(bundle, markdown)
             if (bundle / SOURCE_ORIGINALS['paper_pdf']).is_file():
                 pdf = layout(bundle, markdown=markdown, source_ir=ir)
-        self.pdf = pdf
+        self._bundle, self._layout = bundle, pdf
         self.sections = project_source_sections(ir) if ir is not None else None
-        super().__init__(markdown, pdf=pdf, blocks=project_source_blocks(ir) if ir else None)
+        # Older readers fell back to Markdown block IDs for these otherwise
+        # valid PDFs. Retain the IDs referenced by translations and citations
+        # while restoring the independently verified PDF coordinate map.
+        if legacy_pdf_breaks(ir):
+            super().__init__(markdown)
+            starts = {block['source_lines'][0]: block['block_id'] for block in self.blocks}
+            for section in self.sections or ():
+                section['startBlockId'] = starts.get(section['sourceLines'][0])
+        else:
+            super().__init__(markdown, pdf=pdf, blocks=project_source_blocks(ir) if ir else None)
+
+    @cached_property
+    def pdf(self):
+        # Startup, plan checks and translation only need stable block IDs.
+        # Verify legacy text boxes only when a reader asks for PDF positions.
+        if self._bundle is None or self._layout is None:
+            return self._layout
+        return verified_layout(self._bundle, self.markdown, self._layout)
 
     def page_line_spans(self):
         return [(*self.line_span(*block['offsets']), block['page']) for block in (self.pdf or {}).get('blocks', [])]

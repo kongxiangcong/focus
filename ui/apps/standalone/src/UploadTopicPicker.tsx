@@ -26,7 +26,7 @@ export function UploadTopicPicker({ topics, value, onChange, disabled }: {
       <input id={`${listId}-input`} ref={input} role="combobox" aria-label="专题"
         aria-expanded={open} aria-controls={listId} aria-autocomplete="list"
         aria-activedescendant={open && active >= 0 ? `${listId}-${active}` : undefined}
-        disabled={disabled} maxLength={120} value={value} placeholder="不关联专题；也可选择或输入专题"
+        disabled={disabled} maxLength={120} value={value} placeholder="选择或输入专题"
         onClick={() => { setFilter(false); setOpen(true); setActive(-1); }}
         onChange={event => { onChange(event.target.value); setFilter(true); setOpen(true); setActive(-1); }}
         onKeyDown={event => {

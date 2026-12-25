@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import time
 import unicodedata
 import urllib.parse
 import uuid
@@ -14,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from .source_markdown import (
+    verbatim_ranges,
     MARKDOWN_IMAGE_DETAIL_RE,
     MARKDOWN_IMAGE_RE,
     looks_like_caption as _looks_like_caption,
@@ -21,7 +21,7 @@ from .source_markdown import (
     source_heading_paths as _source_heading_paths,
 )
 from .source_provenance import SOURCE_ORIGINALS, bundle_fingerprint, cached_bundle_read
-from .workspace_documents import replace_text as _replace_text, write_document as _write_document
+from .workspace_documents import read_document_bytes, replace_text as _replace_text, write_document as _write_document
 from .workspace_errors import WorkspaceError
 
 if TYPE_CHECKING:
@@ -80,15 +80,7 @@ def _read_document(path: Path, default: dict[str, Any] | None = None) -> dict[st
             return default
         raise WorkspaceError("workspace_object_missing", f"Required Workspace object is missing: {path.name}")
     try:
-        for attempt in range(5):
-            try:
-                raw = path.read_text(encoding="utf-8")
-                break
-            except PermissionError:
-                if attempt == 4:
-                    raise
-                time.sleep(0.02)
-        value = json.loads(raw)
+        value = json.loads(read_document_bytes(path).decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise WorkspaceError("workspace_object_invalid", f"Workspace object is invalid: {path.name}") from exc
     if not isinstance(value, dict):
@@ -206,6 +198,23 @@ def _split_image_target(raw_target: str) -> str:
 
 
 @cached_bundle_read
+def _media_text(markdown: str) -> str:
+    """Ignore markup shown as examples without changing source line numbers."""
+    if "![" not in markdown and "<" not in markdown:
+        return markdown
+    fragments = []
+    end = 0
+    for first, last in sorted(verbatim_ranges(markdown)):
+        if last <= end:
+            continue
+        if first > end:
+            fragments.append(markdown[end:first])
+        fragments.append(" " + "\n" * markdown.count("\n", max(first, end), last))
+        end = last
+    return "".join([*fragments, markdown[end:]])
+
+
+@cached_bundle_read
 def _validate_parser_bundle(bundle: Path) -> dict[str, Any]:
     errors: list[str] = []
     metadata = _read_document(bundle / "metadata.json", {})
@@ -221,7 +230,8 @@ def _validate_parser_bundle(bundle: Path) -> dict[str, Any]:
     originals = set(SOURCE_ORIGINALS.values())
     if any((bundle / name).exists() for name in originals - {original_name}):
         errors.append("Parser Bundle must contain exactly one source representation")
-    if not content.is_file() or not content.read_text(encoding="utf-8", errors="replace").strip():
+    markdown_text = content.read_text(encoding="utf-8", errors="replace") if content.is_file() else None
+    if not markdown_text or not markdown_text.strip():
         errors.append("content.md is missing or empty")
     # Images are optional: a source without figures may carry no `images/` directory
     # at all. Referenced local images are still validated against what is on disk.
@@ -255,13 +265,14 @@ def _validate_parser_bundle(bundle: Path) -> dict[str, Any]:
     warnings = validation.get("warnings", [])
     if not isinstance(warnings, list) or len(warnings) > 20 or any(not isinstance(item, str) for item in warnings):
         errors.append("structural validation warnings are invalid")
-    if content.is_file():
-        linked: list[Path] = []
-        markdown_text = content.read_text(encoding="utf-8", errors="replace")
+    if markdown_text is not None:
+        linked: dict[Path, None] = {}
+        resolved_bundle = bundle.resolve()
         local_html = source_kind == "article_html" and metadata.get("model_version") == "local-html-v1"
-        if local_html and re.search(r"<\s*(?:img|iframe|script|svg)\b", markdown_text, re.I):
+        media_text = _media_text(markdown_text)
+        if local_html and re.search(r"<\s*(?:img|iframe|script|svg)\b", media_text, re.I):
             errors.append("local HTML content contains unnormalized media")
-        for match in MARKDOWN_IMAGE_RE.finditer(markdown_text):
+        for match in MARKDOWN_IMAGE_RE.finditer(media_text):
             target = _split_image_target(match.group(1))
             parsed = urllib.parse.urlsplit(target)
             if parsed.scheme or parsed.netloc or target.startswith("#"):
@@ -270,13 +281,12 @@ def _validate_parser_bundle(bundle: Path) -> dict[str, Any]:
                 continue
             relative = PurePosixPath(urllib.parse.unquote(parsed.path).replace("\\", "/"))
             candidate = (bundle / Path(*relative.parts)).resolve()
-            if not candidate.is_relative_to(bundle.resolve()) or not candidate.is_file():
+            if not candidate.is_relative_to(resolved_bundle) or not candidate.is_file():
                 errors.append("referenced local images do not resolve")
                 break
-            if candidate not in linked:
-                linked.append(candidate)
-        actual = sorted(path.resolve() for path in images.glob("*") if path.is_file()) if images.is_dir() else []
-        if set(linked) != set(actual):
+            linked[candidate] = None
+        actual = {path.resolve() for path in images.glob("*") if path.is_file()} if images.is_dir() else set()
+        if linked.keys() != actual:
             errors.append("referenced local images do not resolve")
         if local_html and metadata.get("image_count") != len(linked):
             errors.append("HTML image count does not match referenced images")
@@ -304,6 +314,7 @@ def _reading_plan_records(bundle: Path, draft: dict[str, Any], *,
 
     source = SourceBlocks(bundle)
     lines = source.lines
+    media_lines = _media_text(source.markdown).split("\n") if "![" in source.markdown else lines
     bundle_language = _read_document(bundle / "metadata.json")["language"]
     protected = _protected_source_ranges(lines)
     heading_paths = source.section_paths
@@ -339,7 +350,7 @@ def _reading_plan_records(bundle: Path, draft: dict[str, Any], *,
         if any(unit_start <= end < unit_end for unit_start, unit_end in protected):
             raise WorkspaceError("reading_plan_invalid", "Reading Chunk boundary splits a protected source unit")
         referenced: list[str] = []
-        for line in lines[start - 1 : end]:
+        for line in media_lines[start - 1 : end]:
             for match in MARKDOWN_IMAGE_RE.finditer(line):
                 target = _split_image_target(match.group(1))
                 parsed = urllib.parse.urlsplit(target)
@@ -509,9 +520,10 @@ def _read_glossary(path: Path) -> list[dict[str, str]]:
 
 def _bound_image_presentations(bundle: Path, source_lines: list[str], image_paths: list[str]) -> list[dict[str, str]]:
     presentations: list[dict[str, str]] = []
+    media_lines = _media_text("\n".join(source_lines)).split("\n") if image_paths else []
     for image_path in image_paths:
         caption = ""
-        for offset, line in enumerate(source_lines):
+        for offset, line in enumerate(media_lines):
             for match in MARKDOWN_IMAGE_DETAIL_RE.finditer(line):
                 if PurePosixPath(_split_image_target(match.group(2)).replace("\\", "/")).as_posix() != image_path:
                     continue
@@ -545,7 +557,7 @@ def _chunk_presentation(
     total: int,
     source: SourceBlocks | None = None,
 ) -> dict[str, Any]:
-    from .source_blocks import SourceBlocks
+    from .source_blocks import projected_blocks
 
     chunk_id = chunk.get("chunk_id")
     source_range = chunk.get("source_lines")
@@ -564,7 +576,7 @@ def _chunk_presentation(
     ):
         raise WorkspaceError("reading_chunk_invalid", f"Reading Chunk is invalid: {chunk_id}")
     if source is None:
-        source = SourceBlocks(bundle)
+        source = projected_blocks(bundle)
     content_lines = source.lines
     start, end = source_range
     if start < 1 or end < start or end > len(content_lines):
@@ -816,13 +828,9 @@ class WorkspaceCore:
         from .source_library import SourceLibrary, normalize_short_name
 
         content = (staging / "content.md").read_text(encoding="utf-8", errors="replace")
-        heading = next(
-            (match.group(1).strip() for line in content.splitlines() if (match := re.match(r"^#\s+(.+?)\s*$", line))),
-            "",
-        )
-        title = task.title.strip() or heading or task.fallback_title.strip()
-        if not title:
-            raise WorkspaceError("source_title_missing", "A trustworthy Source Title could not be resolved")
+        from .source_titles import markdown_title
+        pdf = staging / "source.pdf" if task.source_kind == "paper_pdf" else None
+        title = task.title.strip() or markdown_title(content, pdf=pdf)
         short_name = task.short_name.strip() if task.short_name else title
         if task.source_kind == "paper_pdf" and "deepstack" in title.casefold():
             short_name = task.short_name.strip() if task.short_name else "DeepStack"
@@ -925,7 +933,7 @@ class WorkspaceCore:
         plan_id = f"plan-{_last_plan_number(plans_root, state, source_id) + 1:03d}"
         plan_root = plans_root / plan_id
         staging = plans_root / f".{plan_id}.{uuid.uuid4().hex}.staging"
-        state_snapshot = state_path.read_bytes()
+        state_snapshot = read_document_bytes(state_path)
         installed = False
         try:
             staging.mkdir(parents=True)
@@ -1065,7 +1073,7 @@ class WorkspaceCore:
     def reading_window(self) -> dict[str, Any]:
         """Read the authoritative window without advancing or loading Notes."""
         from .source_library import SourceLibrary
-        from .source_blocks import SourceBlocks
+        from .source_blocks import projected_blocks
         from .reading_versions import version_bundle
 
         state = self.get_reading_state()
@@ -1076,7 +1084,7 @@ class WorkspaceCore:
         metadata = _validate_parser_bundle(bundle)
         root = source_root / "reading" / "plans" / plan_id
         chunks = _read_chunk_records(root / "chunks.jsonl")
-        source = SourceBlocks(bundle)
+        source = projected_blocks(bundle)
         document, asset = self._plan_translation(cursor_state, source_root, source_id, plan_id, bundle,
                                                  bundle_version, source=source)
         history = []
@@ -1486,7 +1494,7 @@ class WorkspaceCore:
         selected = [line for span in ranges for line in span["source_text"].split("\n")]
         image_paths = [
             PurePosixPath(_split_image_target(match.group(2)).replace("\\", "/")).as_posix()
-            for line in selected
+            for line in _media_text("\n".join(selected)).split("\n")
             for match in MARKDOWN_IMAGE_DETAIL_RE.finditer(line)
         ]
         return {

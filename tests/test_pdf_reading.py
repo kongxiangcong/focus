@@ -5,13 +5,15 @@ from contextlib import closing
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from workspace_fixture import HostService
 from core.ingestion import persist_candidate_result
 from core.mineru import _normalize
-from core.pdf_layout import align, layout
+from core.pdf_layout import _archive_geometry, _recover_caption_layout, align, layout
 from core.source_reading import SourceReading
 from test_blog_host import ControlledBlogRuntime, ParserDouble
 from test_stage4_reading import PlanningRuntime
@@ -56,6 +58,95 @@ def reading_runtime():
 
 
 class PdfReadingTests(unittest.TestCase):
+    def text_layer_bundle(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'mineru').mkdir()
+        left = 'The opening part of this long observation is printed on the first sheet'
+        right = 'and the rest of this paragraph is printed on the following sheet.'
+        first = 'Figure 4: This is the first measured series.'
+        second = 'Figure 5: The next series has a different caption.'
+        writer = PdfWriter()
+        font = DictionaryObject({NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'),
+                                 NameObject('/BaseFont'): NameObject('/Helvetica')})
+        for lines in [[(110, left)], [(700, right), (500, first), (200, second)]]:
+            sheet = writer.add_blank_page(600, 800)
+            sheet[NameObject('/Resources')] = DictionaryObject({
+                NameObject('/Font'): DictionaryObject({NameObject('/F1'): font})})
+            stream = DecodedStreamObject()
+            stream.set_data('\n'.join(f'BT /F1 10 Tf 55 {y} Td ({line}) Tj ET' for y, line in lines).encode())
+            sheet.replace_contents(stream)
+        writer.write(root / 'source.pdf')
+        merged = left + ' ' + right
+        rows = [
+            {'type': 'text', 'text': merged, 'page_idx': 0, 'bbox': [80, 840, 900, 880]},
+            {'type': 'page_number', 'text': '1', 'page_idx': 0, 'bbox': [490, 950, 510, 968]},
+            {'type': 'text', 'text': '', 'page_idx': 1, 'bbox': [80, 100, 900, 160]},
+            {'type': 'chart', 'chart_caption': [first, second], 'page_idx': 1, 'bbox': [90, 520, 900, 700]},
+        ]
+        md = f'# Paper\n\n{merged}\n\n{first}\n\n[other chart]\n\n{second}\n'
+        (root / 'content.md').write_text(md, encoding='utf8', newline='\n')
+        (root / 'mineru/content_list.json').write_text(json.dumps(rows))
+        return root, md, left, right
+
+    def test_verified_columns_and_separate_figure_captions_keep_existing_ids(self):
+        from core.source_ir import build_source_ir, IRSerializer
+        from core.source_blocks import SourceBlocks
+
+        root, md, left, right = self.text_layer_bundle()
+        with patch('core.source_ir.verified_layout', side_effect=lambda *args: args[-1]):
+            old = build_source_ir(root, md, source_kind='paper_pdf')
+        path = root / 'source-ir.json'
+        saved = json.dumps(old)
+        path.write_text(saved)
+        with patch('core.pdf_text_regions.subprocess.run') as worker:
+            source = SourceBlocks(root)
+            ids = source.chunk_block_ids(1, 9)
+            worker.assert_not_called()  # opening a library does not start native probes
+        old_view = source.pdf
+        self.assertEqual(saved, path.read_text())
+        self.assertNotEqual(old['layout_version'], old_view['version'])
+        opening, continued, fig4, fig5 = old_view['blocks']
+        self.assertEqual((1, 2), (opening['page'], continued['page']))
+        self.assertEqual(left, md[slice(*opening['offsets'])].strip())
+        self.assertEqual(right, md[slice(*continued['offsets'])])
+        self.assertEqual(opening['offsets'][1], continued['offsets'][0])
+        self.assertEqual(opening['blockId'], continued['blockId'])
+        self.assertLess(fig4['bbox'][3], .4)
+        self.assertGreater(fig5['bbox'][1], .7)
+        current = build_source_ir(root, md, source_kind='paper_pdf')
+        self.assertEqual(md, IRSerializer.markdown(current))
+        path.write_text(json.dumps(current))
+        with patch('core.pdf_text_regions._evidence', side_effect=AssertionError('redundant verification')):
+            source = SourceBlocks(root)
+            self.assertEqual(ids, source.chunk_block_ids(1, 9))
+            self.assertEqual(old_view['blocks'], source.pdf['blocks'])
+            self.assertEqual(current['layout_version'], source.pdf['version'])
+
+    def test_probe_timeout_never_guesses_pages_or_uses_another_figures_box(self):
+        from core.source_blocks import SourceBlocks
+
+        root, md, left, right = self.text_layer_bundle()
+        with patch('core.pdf_text_regions.subprocess.run', side_effect=TimeoutError):
+            blocks = SourceBlocks(root).pdf['blocks']
+        self.assertEqual(3, len(blocks))
+        self.assertEqual(left + ' ' + right, md[slice(*blocks[0]['offsets'])])
+        for caption in blocks[1:]:
+            self.assertEqual(2, caption['page'])
+            self.assertIsNone(caption['bbox'])
+            self.assertEqual([], caption['bboxes'])
+
+    def test_text_join_requires_unique_evidence_on_both_sides(self):
+        from core.pdf_text_regions import _boundary
+
+        a = 'The first line contains enough words to prove this boundary'
+        b = 'and the next line is the continuation with ligatures like ﬁrst.'
+        full = a + ' ' + b.replace('ﬁ', 'fi')
+        self.assertEqual(len(a)+1, _boundary(full, a, b))
+        self.assertIsNone(_boundary(full + full, a, b))
+        self.assertIsNone(_boundary(full, a, 'and'))
+        self.assertIsNone(_boundary(full, a, a))
+        self.assertIsNone(_boundary(a + ' omitted text ' + b, a, b))
+
     def upload_archive(self, artifact, payload, text):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         host = self.enterContext(closing(HostService(
@@ -104,6 +195,48 @@ class PdfReadingTests(unittest.TestCase):
         self.assertEqual(quote, citation['quote']['exact'])
         self.assertEqual(document['pdf']['version'], citation['layoutVersion'])
         self.assertEqual(2, len(citation['pdfRegions'][0]['bboxes']))
+
+    def test_caption_hard_break_preserves_pdf_regions_and_preexisting_markdown_ids(self):
+        from core.source_blocks import SourceBlocks
+        from core.source_ir import load_source_ir, IRSerializer
+        from core.source_markdown import MarkdownBlocks
+
+        markdown = '# Paper\n\nFigure placeholder.  \nCaption goes here.\n\nResult follows.\n'
+        payload = {'coordinate_space': 'normalized_unrotated_top_left', 'pages': [page(
+            0, ('Caption goes here.', [.1, .2, .3, .4]), ('Result follows.', [.1, .4, .3, .6]))]}
+        host, sid = self.upload_archive('paper_middle.json', payload, markdown)
+        bundle = host.workspace / 'sources' / sid / 'parser-bundle'
+        ir = load_source_ir(bundle, markdown)
+        self.assertEqual(markdown, IRSerializer.markdown(ir))
+        _, figure, caption, _ = ir['blocks']
+        self.assertEqual('Figure placeholder.  ', figure['markdown'])
+        self.assertEqual('\n', caption['separator_before'])
+        self.assertEqual([3, 3], figure['anchors']['markdown']['source_lines'])
+        self.assertEqual([4, 4], caption['anchors']['markdown']['source_lines'])
+        self.assertEqual(2, len(SourceBlocks(bundle).pdf['blocks']))
+
+        # Older v1 IR included the LF inside the image or text. The old
+        # reader therefore used plain Markdown IDs to bind translations.
+        figure['markdown'] += '\n'
+        figure['anchors']['markdown']['char_span']['end'] += 1
+        caption['separator_before'] = ''
+        path = bundle / 'source-ir.json'
+        path.write_text(json.dumps(ir), encoding='utf-8')
+        self.assertIsNotNone(load_source_ir(bundle, markdown))
+        source = SourceBlocks(bundle)
+        self.assertEqual(MarkdownBlocks(markdown).blocks, source.blocks)
+        self.assertEqual('md-1', source.sections[0]['startBlockId'])
+        self.assertEqual(2, len(source.pdf['blocks']))
+        scope = host.discussion_app.bind(source_id=sid, request_id='cite-caption', content='caption')
+        citation = SourceReading(host.workspace).cite(scope, {'start': 4, 'end': 4,
+            'block_ids': ['md-3'], 'quote': 'Caption goes here.'})
+        self.assertEqual(['md-3'], citation['blockIds'])
+        self.assertEqual(1, citation['pdfRegions'][0]['pageNumber'])
+        self.assertTrue(citation['pdfRegions'][0]['bboxes'])
+        # The compatibility rule still rejects a genuine anchor mismatch.
+        caption['anchors']['markdown']['source_lines'] = [3, 4]
+        path.write_text(json.dumps(ir), encoding='utf-8')
+        self.assertIsNone(load_source_ir(bundle, markdown))
 
     def test_parser_span_retains_regions_across_inline_markdown(self):
         quote = 'Use **exact** syntax.'
@@ -189,6 +322,35 @@ class PdfReadingTests(unittest.TestCase):
                 doc = host.source_document(sid)
                 self.assertEqual([(1, [0.25, 0.125, 0.75, 0.5])],
                                  [(block['page'], block['bbox']) for block in doc['pdf']['blocks']])
+
+    def test_separated_chart_captions_keep_their_region_and_skip_footer_digits(self):
+        title, caption = 'Attention Visualizations', 'Figure 3: Comparison of two choices.'
+        text = f'Temperature 9.\n\n{title}  \n[chart]\n{caption}'
+        payload = [
+            {'type': 'page_number', 'page_idx': 0, 'text': '9', 'bbox': [50, 900, 60, 920]},
+            {'type': 'chart', 'page_idx': 0, 'chart_caption': [title, caption], 'bbox': [50, 100, 800, 850]},
+        ]
+        pages = _archive_geometry('content_list.json', payload, [{'page': 1, 'width': 600, 'height': 800, 'rotation': 0}])
+        blocks = align(text, pages)
+        self.assertEqual([title, caption], [text[slice(*b['offsets'])] for b in blocks])
+        for block in blocks:
+            self.assertEqual('0-1', block['blockId'])
+            self.assertEqual([[0.05, 0.1, 0.8, 0.85]], block['bboxes'])
+
+    def test_legacy_caption_recovery_requires_agreement_on_existing_regions(self):
+        text = 'Result 1.\n\nChart caption.'
+        first = {'page': 1, 'offsets': [0, 9], 'bboxes': [[0, 0, .2, .2]]}
+        footer = {'page': 1, 'offsets': [7, 8], 'bboxes': [[.4, .9, .5, 1]]}
+        caption = {'page': 1, 'offsets': [11, len(text)], 'bboxes': [[0, .3, .8, .8]]}
+        original = {'blocks': [first, footer]}
+        restored = {'blocks': [first, caption]}
+        with patch('core.pdf_layout.archive_layout', return_value=restored):
+            self.assertIs(restored, _recover_caption_layout(None, text, original))
+            for change in [{'page': 2}, {'offsets': [0, 8]}, {'bboxes': [[0, 0, .2, .3]]}]:
+                different = {'blocks': [{**first, **change}, footer]}
+                self.assertIs(different, _recover_caption_layout(None, text, different))
+            only_footer = {'blocks': [footer]}
+            self.assertIs(only_footer, _recover_caption_layout(None, text, only_footer))
 
     def test_page_column_offsets_and_conservative_fallback(self):
         md = 'Left: shared term. Right: shared term.\n\nTable continues\non another page.'

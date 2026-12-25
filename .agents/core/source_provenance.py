@@ -14,9 +14,9 @@ _bundle_reads = ContextVar("bundle_reads", default=None)
 
 
 @contextmanager
-def reuse_bundle_reads():
+def reuse_bundle_reads(*, fresh=False):
     """Reuse immutable source inputs within one navigation or snapshot only."""
-    if _bundle_reads.get() is not None:
+    if not fresh and _bundle_reads.get() is not None:
         yield
         return
     token = _bundle_reads.set({})

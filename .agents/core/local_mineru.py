@@ -254,8 +254,8 @@ class LocalMinerUParser:
         metadata["selection_reason"] = getattr(self, "selection_reason", "本地优先")
         metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         content = (candidate / "content.md").read_text(encoding="utf-8")
-        title = next((m.group(1).strip() for line in content.splitlines()
-                      if (m := re.match(r"^#\s+(.+?)\s*$", line))), Path(source).stem)
+        from .source_titles import markdown_title
+        title = markdown_title(content, pdf=Path(source))
         result = {"title": title, "short_name": title, "task_id": task_id}
         persist_candidate_result(candidate, result)
         return result

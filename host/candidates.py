@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import re
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -77,8 +78,42 @@ class CandidateTurns:
                 stopped.set()
                 self.cancel(scope=scope, immediate=True, background=True)
 
-    def run_structured_json(self, prompt, *, instructions, timeout, image=None):
-        return self._run(prompt, instructions=instructions, timeout=timeout, tools=[], inspection=True, image=image)
+    def run_structured_json(self, prompt, *, instructions, timeout, image=None, cancelled=None):
+        options = dict(instructions=instructions, timeout=timeout, tools=[], inspection=True, image=image)
+        if cancelled is None:
+            return self._run(prompt, **options)
+        if cancelled():
+            raise InterruptedError('任务已取消。')
+        # A cancelled upload must not wait for a stuck backend startup or
+        # shutdown. Never interrupt a different link in the other slot.
+        scope = uuid.uuid4().hex
+        deadline = time.monotonic() + timeout
+        stopped = threading.Event()
+        result = queue.Queue(maxsize=1)
+
+        def execute():
+            try:
+                result.put((self._run(prompt, **options, scope=scope, cancelled=stopped.is_set), None))
+            except Exception as exc:
+                result.put((None, exc))
+
+        threading.Thread(target=execute, daemon=True).start()
+        try:
+            while time.monotonic() < deadline:
+                if cancelled():
+                    raise InterruptedError('任务已取消。')
+                try:
+                    value, error = result.get(timeout=max(.001, min(.1, deadline - time.monotonic())))
+                except queue.Empty:
+                    continue
+                if error:
+                    raise error
+                if time.monotonic() < deadline:
+                    return value
+            raise TimeoutError('任务等待超时。')
+        finally:
+            stopped.set()
+            self.cancel(scope=scope, immediate=True, background=True)
 
     def run_submission(self, prompt, *, instructions, tool, scope, timeout, cancelled=None, usage=None):
         """Only a single tool submission may produce data. Bound setup and cleanup too."""
@@ -165,8 +200,6 @@ class CandidateTurns:
                 backend = self.backend_factory(workspace=Path(directory), purpose='candidate', tools=tools,
                                                **factory_options)
                 track(backend)
-                if submission:
-                    backend.bounded_submission = True
                 options = {}
                 if deadline is not None:
                     backend.deadline = deadline

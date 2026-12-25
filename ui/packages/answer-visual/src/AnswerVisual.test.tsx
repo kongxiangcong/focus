@@ -136,3 +136,13 @@ it("agrees with the Host on shared structural cases", async () => {
     expect(Boolean(readVisual({ ...record([block]), ...current }, current))).toBe(valid);
   }
 });
+
+
+it("places uneven samples on a numeric axis and preserves precise labels", async () => {
+  const points = [1,2,10].map(n=>({...chart.series[0].points[0],method:n+" 轮",row:n+" 轮",value:String(n)}));
+  const {container}=render(<AnswerVisual scope={scope} visual={record([{...chart,chartType:"line",series:[{name:"A",points}]}])}/>);
+  await screen.findByRole("table");
+  const [a,b,c] = Array.from(container.querySelectorAll("circle"),n=>Number(n.getAttribute("cx")));
+  expect((c-b)/(b-a)).toBeCloseTo(8);
+  expect(screen.getByText("10 轮")).toBeTruthy();
+});

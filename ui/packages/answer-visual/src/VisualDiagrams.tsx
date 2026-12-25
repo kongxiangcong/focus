@@ -91,9 +91,9 @@ export function FlowGraphSvg({
   let svgH = 260;
 
   if (dir === "LR") {
-    const colGap = 44;
+    const colGap = Math.max(44, ...block.edges.map(edge => (edge.label?.length ?? 0) * 13 + 40));
     const rowGap = 20;
-    const nodeW = 156;
+    const nodeW = block.nodes.every(n => !n.sub && n.label.length <= 6) ? 106 : 156;
     const nodeH = 60;
     const maxRows = Math.max(...layerNums.map((l) => byLayer.get(l)!.length));
     const padX = 24;
@@ -169,6 +169,16 @@ export function FlowGraphSvg({
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
   return (
+    <div className="vg-responsive" data-wide={svgW > 850}>
+      <div className="vg-relations">
+        {block.edges.map((edge,i) => <div key={i}>
+          {[edge.from,edge.to].map((id,j) => {
+            const n = pos.get(id)!.node;
+            return <React.Fragment key={id}>{j === 1 && <small>{edge.label} {edge.dashed ? "⇢" : "→"}</small>}
+              <button type="button" aria-label={n.label+"的依据"} onClick={() => onSelectNode(n)}>{n.label}{n.sub && <small>{n.sub}</small>}</button></React.Fragment>;
+          })}
+        </div>)}
+      </div>
     <div className="vg-scroll">
       <svg
         className="vg-svg"
@@ -208,7 +218,7 @@ export function FlowGraphSvg({
           if (!a || !b) return null;
 
           const { d, mx, my } = routeEdge(a, b, [...pos.values()], dir);
-          const labelW = edge.label ? Math.max(36, edge.label.length * 10 + 14) : 0;
+          const labelW = edge.label ? Math.max(36, edge.label.length * 13 + 14) : 0;
           return (
             <g key={idx} className="vg-edge">
               <path
@@ -282,7 +292,7 @@ export function FlowGraphSvg({
             </g>
           );
         })}
-      </svg>
+      </svg></div>
     </div>
   );
 }
@@ -340,7 +350,7 @@ export function ScaleFigure({ block, chips }: { block: ScaleBlock; chips: (ids: 
           <div className="vg-scale-thresh-canvas">
             <span
               className="vg-thresh-pill"
-              style={{ left: `${block.threshold.pos}%` }}
+              style={{ left: `clamp(25%, ${block.threshold.pos}%, 75%)` }}
             >
               {block.threshold.label}
             </span>
@@ -353,6 +363,7 @@ export function ScaleFigure({ block, chips }: { block: ScaleBlock; chips: (ids: 
             <div className="vg-scale-meta">
               <strong>{tr.label}</strong>
               {tr.sub && <small>{tr.sub}</small>}
+              {tr.tag && <span className="vg-bar-tag">{tr.tag}</span>}
             </div>
             <div className="vg-scale-rail">
               {block.threshold && (
@@ -369,7 +380,7 @@ export function ScaleFigure({ block, chips }: { block: ScaleBlock; chips: (ids: 
                   width: `${tr.end - tr.start}%`,
                 }}
               >
-                {tr.tag && <span className="vg-bar-tag">{tr.tag}</span>}
+
               </div>
             </div>
             <div className="vg-scale-ev">
@@ -383,42 +394,16 @@ export function ScaleFigure({ block, chips }: { block: ScaleBlock; chips: (ids: 
 }
 
 export function MatrixFigure({ block, chips }: { block: MatrixBlock; chips: (ids: string[]) => ReactNode }) {
-  return (
-    <div className="vg-matrix-wrap">
-      <div
-        className="vg-matrix"
-        style={{
-          gridTemplateColumns: `minmax(88px, 0.9fr) repeat(${block.subjects.length}, minmax(0, 1fr)) auto`,
-        }}
-      >
-        <div className="vg-mx-head vg-mx-dim">维度</div>
-        {block.subjects.map((sub) => (
-          <div key={sub} className="vg-mx-head">
-            {sub}
-          </div>
-        ))}
-        <div className="vg-mx-head vg-mx-ev">依据</div>
-
-        {block.rows.map((row, rIdx) => (
-          <React.Fragment key={rIdx}>
-            <div className="vg-mx-row-dim">{row.dimension}</div>
-            {row.cells.map((cell, cIdx) => (
-              <div key={cIdx} className="vg-mx-cell">
-                <span
-                  className={`vg-mx-pill vg-mx-pill--${cell.tone ?? "neutral"}`}
-                >
-                  {cell.text}
-                </span>
-              </div>
-            ))}
-            <div className="vg-mx-ev">
-              {chips(row.evidence)}
-            </div>
-          </React.Fragment>
-        ))}
-      </div>
-    </div>
-  );
+  const shared = block.rows.every(row => row.evidence.join("|") === block.rows[0].evidence.join("|"));
+  return <div className="vg-matrix-wrap">
+    <table className="vg-matrix"><thead><tr><th scope="col">维度</th>
+      {block.subjects.map((subject,i) => <th scope="col" key={i}>{subject}</th>)}</tr></thead>
+    <tbody>{block.rows.map((row,i) => <tr key={i}>
+      <th scope="row">{row.dimension}{!shared && chips(row.evidence)}</th>
+      {row.cells.map((cell,j) => <td key={j} data-tone={cell.tone}>{cell.text}</td>)}
+    </tr>)}</tbody></table>
+    {shared && chips(block.rows[0].evidence)}
+  </div>;
 }
 
 export function DecisionFigure({ block, chips }: { block: DecisionBlock; chips: (ids: string[]) => ReactNode }) {

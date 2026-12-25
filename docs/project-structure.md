@@ -21,7 +21,8 @@
 |---|---|---|
 | `host/` | 本地 Web Host、HTTP 服务、AI Backend 适配、工作区生命周期 | `python -m host --network` 启动 |
 | `.agents/core/` | 确定性 Core：Source Library、Reading Plan、Cursor、Notes、Discussion、Ingestion、Blog，以及同目录下的 PDF/HTML 解析适配器（`mineru.py`、`local_mineru.py`、`html_article.py`） | 确定性业务规则不依赖 UI 与网络凭据；PDF 解析适配器读取本机 MinerU 配置及 `.env` 中的 `MINERU_API_TOKEN`（后端机器自动选择，见 ADR 0032） |
-| `.agents/skills/` | 仍在使用的 Agent skill | `article-parser` 为解析入口；其余为设计/动效参考包 |
+| `host/public_web.py`、`host/link_import.py` | 公开链接获取、模型核验、正文快照及配图归档，之后进入文件共用的 Inbox |
+| `.agents/core/article_parser.py` | 文件解析调试命令，入口见 `docs/FOCUS_Debug_CLI.md` |
 | `host/prompts/` | 带读博客与来源讨论的固定指令 | Web Host 按模块路径加载，DSH 共用博客指令 |
 | `.agents/core/assets/katex/` | 离线公式渲染所需的 CSS、JS 和字体 | Core 生成单文件博客 HTML 时内嵌 |
 | `ui/` | pnpm 工作区：`packages/reader-ui`、`packages/reader-contracts`、`packages/answer-visual`、`apps/standalone` | 依赖方向固定为 Host → Adapter → ReaderHost → Reader UI |

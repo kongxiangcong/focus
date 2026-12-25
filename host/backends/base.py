@@ -61,6 +61,9 @@ class BackendConfigurationError(BackendError):
 def safe_backend_error(error):
     """Classify diagnostics without returning provider-controlled text or secrets."""
     rate_limited = 'Runtime 请求受到限流（HTTP 429），请稍后重试。'
+    missing_model = '当前账号或 Runtime 不支持所选模型，请检查 CLI 版本和可用模型列表。'
+    if error == missing_model or (isinstance(error, dict) and error.get('codexErrorInfo') == 'modelNotFound'):
+        return missing_model
     if error == rate_limited:
         return rate_limited
     if isinstance(error, dict):

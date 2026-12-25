@@ -2,8 +2,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from host.core_bridge import SourceLibrary, WorkspaceError
+from host.core_bridge import LibraryOverviewIndex, SourceLibrary, WorkspaceError
 from core.library_import import import_markdown
 from core.reading_workspace import WorkspaceCore
 
@@ -23,6 +24,53 @@ class FoundationTests(unittest.TestCase):
 
     def register(self):
         return import_markdown(self.workspace, self.original, short_name='示例', topic='计算系统', uploader='孔祥聪')['source_id']
+
+    def test_only_changed_sources_rebuild_and_deleted_entries_are_evicted(self):
+        sid = self.register()
+        self.original.write_text('# 第二篇\n\n另一篇正文。', encoding='utf-8')
+        other = import_markdown(self.workspace, self.original, short_name='另一篇')['source_id']
+        index = LibraryOverviewIndex()
+        view = lambda: self.library.overview(index=index)
+        expected = self.library.overview()
+        with patch.object(WorkspaceCore, 'preparation_status', autospec=True,
+                          side_effect=WorkspaceCore.preparation_status) as prepare:
+            result = view()
+            self.assertEqual(expected, result)
+            self.assertEqual(2, prepare.call_count)
+            result[0]['preparation']['pending'].append('bad')
+            result[0]['topicIds'].append('bad')
+            transient = self.workspace / 'sources' / sid / 'parser-bundle' / 'transient.tmp'
+            transient.touch()
+            transient.unlink()
+            cache = self.workspace / 'sources' / sid / '.derived'
+            cache.mkdir()
+            (cache / 'preview.jpg').write_bytes(b'derived')
+            self.assertEqual(expected, view())
+            self.assertEqual(2, prepare.call_count)
+            self.library.attach(sid, topic_title='新主题')
+            view()
+            self.assertEqual(3, prepare.call_count)
+            self.assertEqual(sid, prepare.call_args.kwargs['source_id'])
+            self.library.describe(other, venue='期刊')
+            view()
+            self.assertEqual(4, prepare.call_count)
+            self.assertEqual(other, prepare.call_args.kwargs['source_id'])
+            self.library.delete(sid)
+            self.assertEqual([other], [item['sourceId'] for item in view()])
+            self.assertNotIn(sid, index.rows)
+
+    def test_changed_during_validation_is_not_retained(self):
+        sid = self.register()
+        index = LibraryOverviewIndex()
+        original = WorkspaceCore.preparation_status
+        def change(core, *, source_id):
+            row = original(core, source_id=source_id)
+            self.library.describe(source_id, venue='已更新')
+            return row
+        with patch.object(WorkspaceCore, 'preparation_status', change):
+            self.library.overview(index=index)
+        self.assertNotIn(sid, index.rows)
+        self.assertEqual('已更新', self.library.overview(index=index)[0]['venue'])
 
     def test_same_original_reuses_one_bundle_across_two_topics(self):
         sid = self.register()

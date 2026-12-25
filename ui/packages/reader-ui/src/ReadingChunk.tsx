@@ -1,5 +1,8 @@
-import { ChunkExplanation } from "@focus/answer-visual";
+import { inlineFigures } from "./InlineFigures";
+import { AnswerVisual, ChunkExplanation } from "@focus/answer-visual";
 import type { ExplanationView } from "./use-chunk-explanations";
+import { FigureGroupContext } from "./figure-groups";
+import { groupedFigures } from "./figures";
 import { AssetInstanceContext } from "./asset-context";
 import { withAssetInstance } from "./figures";
 import type { AnnotationLayer, ReaderChunk, ReaderImage, ReaderMessage, SourceNote, ValidatedAnswerEvidence } from "@focus/reader-contracts";
@@ -36,7 +39,9 @@ export function ReadingChunk({ chunk, explanationState, onExplain, onStopExplana
   const translated = chunk.translation !== null && !original;
   const preparing = !original && chunk.presentationStatus === "translation-required" && chunk.translation === null;
   const text = preparing ? "" : translated ? chunk.translation! : chunk.sourceMarkdown;
-  const figures = chunkFigures(chunk, original);
+  const groups = useContext(FigureGroupContext);
+  const rawFigures = chunkFigures(chunk, original);
+  const figures = chunk.bundleVersion && groups.version !== chunk.bundleVersion ? rawFigures : groupedFigures(rawFigures, groups.byImage);
   const layer: AnnotationLayer = translated ? "translation" : "source";
   const key = chunkKey(chunk);
   const annotation = useMemo(() => located || pending || onMarks ? { located: located ?? [], pending, fresh, layer } : undefined, [located, pending, fresh, layer, onMarks]);
@@ -56,7 +61,9 @@ export function ReadingChunk({ chunk, explanationState, onExplain, onStopExplana
         <summary>段落讲解</summary>
         {streaming && <span role="status">正在梳理…</span>}
         {explanation && <ChunkExplanation blocks={explanation.blocks} evidenceIndex={explanation.evidenceIndex}
-          renderMarkdown={markdown => <MarkdownContent text={markdown} />} />}
+          renderMarkdown={markdown => <MarkdownContent text={markdown} sourceId={chunk.sourceId} bundleVersion={chunk.bundleVersion} />} />}
+        {!explanationState?.message && explanation && "rejected" in explanation && !!explanation.rejected &&
+          <p role="status">部分讲解块未通过校验 <button onClick={() => onExplain(true)}>重试</button></p>}
         {explanationState?.message && <p role="status">{explanationState.message} <button onClick={() => onExplain(true)}>重试</button></p>}
       </details>}
     </>}
@@ -103,7 +110,8 @@ function referencedFigures(message: ReaderMessage, chunks: readonly ReaderChunk[
   });
 }
 
-export function ReaderConversation({ messages, chunks = [], figures = [], figureSourceId, sourceFigures = [], onFigure, onZoom, streaming, onJump, onHighlight, onClearHighlight, onSaveNote, discussionId, onEvidence, hideEvidence }: {
+export function ReaderConversation({ visualHost, visualBundle, messages, chunks = [], figures = [], figureSourceId, sourceFigures = [], onFigure, onZoom, streaming, onJump, onHighlight, onClearHighlight, onSaveNote, discussionId, onEvidence, hideEvidence }: {
+  visualHost?: import("@focus/reader-contracts").ReaderHost; visualBundle?:string;
   messages: readonly ReaderMessage[]; chunks?: readonly ReaderChunk[]; figures?: readonly ReaderImage[]; figureSourceId?: string;
   onZoom?: (figure: Figure, origin: HTMLElement) => void;
   streaming?: boolean;
@@ -116,21 +124,32 @@ export function ReaderConversation({ messages, chunks = [], figures = [], figure
   sourceFigures?: readonly Figure[]; onFigure?: (figure: Figure) => void;
 }) {
   const instanceId = useContext(AssetInstanceContext);
+  const groups = useContext(FigureGroupContext);
   return <>{messages.map(message => {
     const reference = chunks.find(c => c.sourceId === (message.reference?.sourceId ?? message.sourceId) && c.chunkId === (message.reference?.chunkId ?? message.chunkId));
     const sourceId = message.sourceId ?? message.reference?.sourceId;
     const refs = message.role === "assistant" && sourceId && !message.sourceDeleted
       ? messageEvidence(message, { sourceId }, discussionId ?? message.discussionId) : [];
     const markdown = message.role === "assistant" ? citedMarkdown(message, refs, hideEvidence) : message.content;
+    const scope = visualHost && !hideEvidence && sourceId && sourceId === figureSourceId && visualBundle &&
+      discussionId && message.discussionId === discussionId && message.answerRevision && refs.length
+      ? {sourceId,bundleVersion:visualBundle,discussionId,messageId:message.messageId,answerRevision:message.answerRevision} : undefined;
     const excerpt = message.content.startsWith("> ") ? message.content.split("\n\n")[0].replace(/^> /gm, "") : (reference?.translation ?? reference?.sourceMarkdown ?? "").replace(/[#*`]/g, "").split(/[。！？\n]/).find(s => s.trim() && !s.includes("!["))?.slice(0, 100) ?? "";
     return <article className={`focus-message${message.role === "assistant" ? " focus-reader__chunk" : ""}`} data-message-id={message.messageId} data-role={message.role} key={message.messageId}>
     <header>{message.role === "user" ? "你" : "FOCUS"}{message.sourceDeleted && <small> · 来源已删除</small>}</header>
     {message.role === "user" && reference && <button className="reader-quote-bar" onClick={() => onJump?.(reference, excerpt)} onMouseEnter={() => onHighlight?.(reference, excerpt)} onMouseLeave={onClearHighlight} onFocus={() => onHighlight?.(reference, excerpt)} onBlur={onClearHighlight}><strong>第 {reference.index} 段</strong><span>{excerpt}</span></button>}
-    <MarkdownContent text={markdown} sourceId={message.sourceDeleted ? undefined : sourceId}
+    <MarkdownContent text={markdown} inserts={scope && inlineFigures(message,scope.sourceId,scope.bundleVersion,scope.discussionId)} sourceId={message.sourceDeleted ? undefined : sourceId}
       onCitation={refs.length && onEvidence ? id => { const evidence = refs.find(item => item.evidenceId === id); if (evidence) onEvidence(evidence); } : undefined}
       figures={sourceFigures} onFigure={onZoom ? f => onZoom(f, document.activeElement as HTMLElement) : onFigure} inlineFigures />
+    {scope && message.visual != null && <AnswerVisual scope={scope} visual={message.visual}
+      language={/[\u3400-\u9fff]/.test(markdown) ? "zh" : "en"}
+      evidenceNumbers={Object.fromEntries(refs.filter(r=>r.bundleVersion===scope.bundleVersion && r.relation==="supports").map(r=>[r.evidenceId,r.displayNumber]))}
+      onDisplayed={report=>{void visualHost?.acknowledgeVisual?.({...scope,...report}).catch(()=>{});}}
+      onEvidence={id=>{const item=refs.find(r=>r.evidenceId===id); if(item) onEvidence?.(item);}} />}
     {referencedFigures(message, chunks, figures, figureSourceId).map(image => {
-      const figure = sourceFigures.find(f => f.id === imageIdentity(image.src, message.sourceId ?? message.reference?.sourceId ?? ""));
+      const id = imageIdentity(image.src, sourceId ?? "");
+      const group = groups.byImage.get(id);
+      const figure = group ?? sourceFigures.find(f => f.id === id);
       return onFigure && figure ? <button className="reader-answer-thumbnail" aria-label={`放大${figure.label}`} key={figure.id} onClick={e => onZoom ? onZoom(figure, e.currentTarget) : onFigure(figure)}><img src={withAssetInstance(figure.src, instanceId)} alt={figure.caption || figure.label} loading="lazy" /><span>{figure.label}</span></button> : <figure key={image.src} className="focus-referenced-figure">
       <img src={withAssetInstance(image.src, instanceId)} alt={image.caption} loading="lazy" /><figcaption>{image.caption}</figcaption>
     </figure>;

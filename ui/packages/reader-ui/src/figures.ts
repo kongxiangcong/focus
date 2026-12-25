@@ -7,7 +7,7 @@ import rehypeRaw from "rehype-raw";
 import type { ReaderChunk, ReaderImage } from "@focus/reader-contracts";
 import { normalizeMathMarkdown } from "./math-markdown";
 
-export type Figure = ReaderImage & { id: string; sourceId: string; label: string; bodyCaption?: boolean };
+export type Figure = ReaderImage & { id: string; sourceId: string; label: string; bodyCaption?: boolean; full?: string; panels?: readonly string[] };
 export type FigureNode = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: FigureNode[]; data?: { readerFigure?: Figure };
   position?: { start: { line: number; column: number }; end: { line: number; column: number } } };
 export const figureNumber = /(?:图|fig(?:ure)?\.?)\s*[-.:：]?\s*(\d+[a-z]?)(?!\d)/i;
@@ -15,7 +15,7 @@ const captionHeading = /^\s*(?:图|fig(?:ure)?\.?|table|tab\.?|表|equation|form
 const necessaryCaption = /^\s*(?:table|tab\.?|表|equation|formula|公式)(?:\s*[-.:：]?\s*\d+|\s*$)/i;
 function decode(value: string) { try { return decodeURIComponent(value); } catch { return value; } }
 export function withAssetInstance(url: string, instanceId?: string) {
-  if (!instanceId || !/^\/reader\/(?:assets|historical-assets)\//.test(url)) return url;
+  if (!instanceId || !/^\/reader\/(?:assets|historical-assets|figures)\//.test(url)) return url;
   const parsed = new URL(url, "https://focus.invalid");
   if (parsed.searchParams.has("instance")) return url;
   const hashAt = url.indexOf("#"), path = hashAt < 0 ? url : url.slice(0, hashAt);
@@ -114,6 +114,21 @@ export function chunkFigures(chunk: ReaderChunk, original = false): Figure[] {
     return localized && (localized.bodyCaption || !i.bodyCaption) ? localized : i;
   }), active.found,
     chunk.images.filter(i => !source.protectedIds.has(imageIdentity(i.src, chunk.sourceId)) && !active.protectedIds.has(imageIdentity(i.src, chunk.sourceId))));
+}
+
+export function groupedFigures(figures: readonly Figure[], groups: ReadonlyMap<string, Figure>) {
+  const result: Figure[] = [];
+  const seen = new Set<string>();
+  for (const original of figures) {
+    const figure = groups.get(original.id) ?? original;
+    if (!seen.has(figure.id)) result.push(figure);
+    if (figure.panels && original.caption.match(figureNumber)?.[1] === figure.label.match(figureNumber)?.[1]) {
+      const index = result.findIndex(f => f.id === figure.id);
+      result[index] = { ...figure, caption: original.caption };
+    }
+    seen.add(figure.id);
+  }
+  return result;
 }
 
 /** Locate a loaded paragraph without navigating or changing the Reading Cursor. */

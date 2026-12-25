@@ -6,7 +6,9 @@ import mimetypes
 import os
 import re
 import secrets
+import select
 import socket
+import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,8 +16,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .core_bridge import ROOT, WorkspaceError
+from .public_web import LinkError
 from .configuration import BackendBusyError
 from core.ingestion import MARKDOWN_SUFFIXES
+
+
+FILE_POSTS = ('/library/inbox', '/reader/upload')
 
 
 class Server(ThreadingHTTPServer):
@@ -23,6 +29,8 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, address, service, token=None, public_origin=None):
         self.service = service
+        self.transfers = {}
+        self.transfers_lock = threading.Lock()
         self.workbench = service if hasattr(service, 'operation') and hasattr(service, 'binding') else None
         self.token = token or secrets.token_urlsafe(32)
         self.public_origin = public_origin
@@ -33,12 +41,29 @@ class Server(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
+    def handle(self):
+        # Browser aborts also occur while reading the next keep-alive request
+        # or sending an error response after the tab has already closed.
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+
     def log_message(self, format, *args):
         # Do not log query strings, user content, paths or credentials.
         pass
 
     def _send(self, status, value, *, content_type='application/json; charset=utf-8', headers=None, cache_control='no-store'):
         data = json.dumps(value, ensure_ascii=False).encode() if content_type.startswith('application/json') else value
+        response = (status, bytes(data), content_type, tuple((headers or {}).items()), cache_control)
+        if self._defer_response:
+            self._pending_response = response
+            return
+        self._write_response(*response)
+
+    _defer_response = False
+
+    def _write_response(self, status, data, content_type, headers, cache_control):
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(data)))
@@ -46,10 +71,30 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options', 'nosniff')
         if self.close_connection:
             self.send_header('Connection', 'close')
-        for name, val in (headers or {}).items():
+        for name, val in headers:
             self.send_header(name, val)
         self.end_headers()
         self.wfile.write(data)
+        if self.close_connection and status >= 400 and self._upload_left > 0:
+            self._finish_rejected_upload()
+
+    def _finish_rejected_upload(self):
+        # Closing with unread bytes resets TCP on Windows. Send the error
+        # first, then discard only in-flight bytes for a short, bounded time.
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            deadline = time.monotonic() + .5
+            while self._upload_left > 0:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.connection.settimeout(min(.1, left))
+                chunk = self.rfile.read1(min(self._upload_left, 65536))
+                if not chunk:
+                    break
+                self._upload_left -= len(chunk)
+        except OSError:
+            pass  # the peer has stopped sending
 
     def _authorized(self):
         if self.server.local_access and self.client_address[0] in ('127.0.0.1', '::1'):
@@ -70,11 +115,19 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get('Origin')
         return origin is None or origin in {f'http://127.0.0.1:{port}', f'http://localhost:{port}', self.server.public_origin}
 
-    def _body(self, limit=1000000):
+    def _read_request(self, limit):
         length = int(self.headers.get('Content-Length', '0'))
-        if length < 1 or length > limit:
+        if length < 0 or length > limit:
             raise ValueError('Invalid request size')
-        value = json.loads(self.rfile.read(length))
+        data = self.rfile.read(length)
+        if len(data) != length:
+            raise ValueError('请求传输中断，请重试。')
+        return data
+
+    def _body(self):
+        if not self._request_data:
+            raise ValueError('Invalid request size')
+        value = json.loads(self._request_data)
         if not isinstance(value, dict):
             raise ValueError('Expected a JSON object')
         return value
@@ -90,6 +143,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method):
         try:
+            self._upload_left = 0
             self.connection.settimeout(30)
             if not self._origin_ok():
                 self.close_connection = True
@@ -97,17 +151,28 @@ class Handler(BaseHTTPRequestHandler):
                 return
             path = urlsplit(self.path).path
             if path.startswith(('/reader/', '/library/')):
-                if method == 'POST' and path == '/reader/login':
+                login = method == 'POST' and path == '/reader/login'
+                if not login and not self._authorized():
+                    self.close_connection = True
+                    self._send(401, {'ok': False, 'error': {'code': 'unavailable', 'message': '请先输入 FOCUS 访问口令', 'retryable': False}})
+                    return
+                if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) > 1:
+                    raise ValueError('请使用明确的请求长度。')
+                # Finish bounded requests before taking the workspace lock.
+                # Rejecting a stale instance while its body is arriving can
+                # reset the connection on Windows and lose the error reply.
+                self._request_data = b''
+                if method == 'POST' and path in FILE_POSTS:
+                    self._upload_left = int(self.headers.get('Content-Length', '0'))
+                elif method in ('POST', 'DELETE'):
+                    self._request_data = self._read_request(16384 if path == '/library/inbox/link' else 1000000)
+                if login:
                     payload = self._body()
                     if not hmac.compare_digest(str(payload.get('token', '')), self.server.token):
                         self._send(401, {'ok': False, 'error': {'code': 'unavailable', 'message': '访问口令不正确', 'retryable': False}})
                         return
                     secure = '; Secure' if (self.server.public_origin or '').startswith('https:') else ''
                     self._send(200, {'ok': True}, headers={'Set-Cookie': f'focus_host={self.server.token}; HttpOnly; SameSite=Strict; Path=/{secure}'})
-                    return
-                if not self._authorized():
-                    self.close_connection = True
-                    self._send(401, {'ok': False, 'error': {'code': 'unavailable', 'message': '请先输入 FOCUS 访问口令', 'retryable': False}})
                     return
                 self._api(method, path)
             elif method == 'GET':
@@ -130,6 +195,10 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         except Exception as exc:
             self.close_connection = True
+            if isinstance(exc, LinkError):
+                self._send(422, {'ok': False, 'error': {'code': exc.error_id, 'message': str(exc),
+                                                        'retryable': exc.retryable}})
+                return
             if isinstance(exc, BackendBusyError):
                 self._send(409, {'ok': False, 'error': {'code': 'unavailable', 'message': str(exc), 'retryable': True}})
                 return
@@ -212,12 +281,111 @@ class Handler(BaseHTTPRequestHandler):
                     self.active_service = app.require_instance(instance)
                 self._business_api(method, path)
             else:
-                with app.operation(instance) as service:
+                upload = method == 'POST' and (path in FILE_POSTS or path == '/library/inbox/link')
+                operation = app.upload_operation if upload else app.operation
+                with operation(instance) as service:
                     self.active_service = service
-                    self._business_api(method, path)
+                    # Freeze the reply under admission. A slow client must not
+                    # keep the workspace locked while the socket drains.
+                    self._defer_response = True
+                    self._pending_response = None
+                    try:
+                        self._business_api(method, path)
+                        response = self._pending_response
+                    finally:
+                        self._defer_response = False
+                        self._pending_response = None
+                        self.active_service = None
+                self._write_response(*response)
         else:
             self.active_service = self.server.service
             self._business_api(method, path)
+
+    def _receive_upload(self, service, path):
+        # The transfer lives only for the duration of this POST. No Inbox or
+        # workspace state is needed to show progress before admission.
+        token = self.headers.get('X-FOCUS-Transfer')
+        if token is None:
+            return self._upload(service, path, lambda *args: None)
+        if not re.fullmatch(r'[0-9a-f-]{36}', token):
+            raise ValueError('上传标识无效。')
+        key = (id(service), token)
+        with self.server.transfers_lock:
+            if key in self.server.transfers:
+                raise ValueError('该上传请求已在处理中。')
+            self.server.transfers[key] = None
+
+        def progress(stage, completed=0, total=0):
+            with self.server.transfers_lock:
+                self.server.transfers[key] = {'stage': stage, 'completed': completed, 'total': total}
+
+        try:
+            self._upload(service, path, progress)
+        finally:
+            with self.server.transfers_lock:
+                del self.server.transfers[key]
+
+    def _write_upload(self, target, progress=None):
+        total = self._upload_left
+        with target.open('xb') as out:
+            if progress:
+                progress('upload', 0, total)
+            while self._upload_left:
+                data = self.rfile.read(min(self._upload_left, 65536))
+                if not data:
+                    raise ValueError('文件传输中断，请重新上传。')
+                self._upload_left -= len(data)
+                out.write(data)
+                if progress:
+                    progress('upload', total - self._upload_left, total)
+
+    def _upload(self, service, path, progress):
+        if path == '/library/inbox/link':
+            payload = self._body()
+            topic = payload.get('topicTitle')
+            if topic is not None and (not isinstance(topic, str) or not topic.strip() or len(topic) > 120):
+                raise ValueError('专题名称无效。')
+            def disconnected():
+                try:
+                    return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+                except OSError:
+                    return True
+            result = service.inbox_stage_link(payload.get('url'), topic_title=topic, topic_id=payload.get('topicId'),
+                                              cancelled=disconnected, progress=progress)
+            self._send(201, {'ok': True, 'value': result})
+            return
+        else:
+            name = parse_qs(urlsplit(self.path).query).get('name', [''])[0]
+            suffix = Path(name).suffix.lower()
+            if Path(name).name != name or '\\' in name or len(name) > 180 or suffix not in ('.pdf', '.html', *MARKDOWN_SUFFIXES):
+                raise ValueError('请选择 PDF、SingleFile HTML 或 Markdown。')
+            fields = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            topic = fields.get('topic', [None])[0]
+            topic_id = fields.get('topicId', [None])[0]
+            if topic is not None and (not topic.strip() or len(topic) > 120):
+                raise ValueError('专题名称无效。')
+            minimum = 1 if suffix in MARKDOWN_SUFFIXES else 4
+            if not minimum <= self._upload_left <= 200 * 1024 * 1024:
+                raise ValueError(f'文件大小须为 {minimum} 字节到 200 MB。')
+            upload_id = uuid.uuid4().hex
+            root = (service.workspace / 'uploads' / upload_id).resolve()
+            if not root.is_relative_to(service.workspace):
+                raise ValueError('Upload directory is outside the Workspace')
+            root.mkdir(parents=True)
+            target = root / name
+            try:
+                self._write_upload(target, progress)
+                progress('stage')
+                if suffix == '.pdf':
+                    with target.open('rb') as stream:
+                        if stream.read(4) != b'%PDF':
+                            raise ValueError('文件内容不是 PDF。')
+                result = service.inbox_stage_file(target, topic_title=topic, topic_id=topic_id)
+            finally:
+                target.unlink(missing_ok=True)
+                root.rmdir()
+            self._send(201, {'ok': True, 'value': result})
+            return
 
     def _business_api(self, method, path):
         service = self.active_service
@@ -281,6 +449,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not heartbeat and update is None and not value['ok']:
                     break
             return
+        if method == 'GET' and path.startswith('/reader/figures/'):
+            source, version, filename = unquote(path[len('/reader/figures/'):]).split('/', 2)
+            with service.lock:
+                data = service.figure_recovery.read(source, version, filename)
+            self._send(200, data, content_type='image/jpeg')
+            return
         if method == 'GET' and path.startswith('/reader/assets/'):
             source, relative = unquote(path[len('/reader/assets/'):]).split('/', 1)
             expected = parse_qs(urlsplit(self.path).query).get('bundle', [None])[0]
@@ -327,42 +501,12 @@ class Handler(BaseHTTPRequestHandler):
             result = service.batch_control(unquote(parts[0]), parts[1], request_id=payload.get('requestId'), item_id=payload.get('itemId'), risk_choice_id=payload.get('riskChoiceId'))
         elif method == 'GET' and path == '/library/sources':
             result = service.library_sources()
-        elif method == 'POST' and path == '/library/inbox':
-            name = parse_qs(urlsplit(self.path).query).get('name', [''])[0]
-            suffix = Path(name).suffix.lower()
-            if Path(name).name != name or '\\' in name or len(name) > 180 or suffix not in ('.pdf', '.html', *MARKDOWN_SUFFIXES):
-                raise ValueError('请选择 PDF、SingleFile HTML 或 Markdown。')
-            fields = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-            topic = fields.get('topic', [None])[0]
-            topic_id = fields.get('topicId', [None])[0]
-            if topic is not None and (not topic.strip() or len(topic) > 120):
-                raise ValueError('专题名称无效。')
-            length = int(self.headers.get('Content-Length', '0'))
-            minimum = 1 if suffix in MARKDOWN_SUFFIXES else 4
-            if length < minimum or length > 200 * 1024 * 1024:
-                raise ValueError(f'文件大小须为 {minimum} 字节到 200 MB。')
-            upload_id = uuid.uuid4().hex
-            root = (service.workspace / 'uploads' / upload_id).resolve()
-            if not root.is_relative_to(service.workspace):
-                raise ValueError('Upload directory is outside the Workspace')
-            root.mkdir(parents=True)
-            target = root / name
-            try:
-                with target.open('xb') as out:
-                    remaining = length
-                    while remaining:
-                        data = self.rfile.read(min(remaining, 65536))
-                        if not data:
-                            raise ValueError('Upload interrupted')
-                        out.write(data)
-                        remaining -= len(data)
-                if target.suffix.lower() == '.pdf' and target.read_bytes()[:4] != b'%PDF':
-                    raise ValueError('文件内容不是 PDF。')
-                result = service.inbox_stage_file(target, topic_title=topic, topic_id=topic_id)
-            finally:
-                target.unlink(missing_ok=True)
-                root.rmdir()
-            self._send(201, {'ok': True, 'value': result})
+        elif method == 'GET' and path == '/library/inbox/transfer':
+            key = (id(service), self.headers.get('X-FOCUS-Transfer'))
+            with self.server.transfers_lock:
+                result = self.server.transfers.get(key)
+        elif method == 'POST' and path in ('/library/inbox', '/library/inbox/link'):
+            self._receive_upload(service, path)
             return
         elif path.startswith('/library/sources/'):
             parts = path[len('/library/sources/'):].split('/')
@@ -592,8 +736,7 @@ class Handler(BaseHTTPRequestHandler):
             fields = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
             topic = fields.get('topic', [''])[0].strip()
             uploader = fields.get('uploader', ['孔祥聪'])[0].strip()
-            length = int(self.headers.get('Content-Length', '0'))
-            if length < 1 or length > 200 * 1024 * 1024:
+            if not 1 <= self._upload_left <= 200 * 1024 * 1024:
                 raise ValueError('文件大小须为 1 字节到 200 MB。')
             upload_id = uuid.uuid4().hex
             base = (service.workspace / 'uploads').resolve()
@@ -603,14 +746,7 @@ class Handler(BaseHTTPRequestHandler):
             root.mkdir(parents=True)
             target = root / name
             try:
-                with target.open('xb') as out:
-                    remaining = length
-                    while remaining:
-                        data = self.rfile.read(min(remaining, 65536))
-                        if not data:
-                            raise ValueError('Upload interrupted')
-                        out.write(data)
-                        remaining -= len(data)
+                self._write_upload(target)
                 service.store.put('upload:' + upload_id, {'name': name, 'path': str(target.relative_to(service.workspace))})
             except Exception:
                 target.unlink(missing_ok=True)

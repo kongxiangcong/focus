@@ -6,6 +6,7 @@ import shutil
 import threading
 import unittest
 import uuid
+from unittest.mock import Mock, patch
 
 import reading_fixture
 from workspace_fixture import HostService
@@ -16,6 +17,18 @@ from core.source_notes import SourceNotes
 
 
 class SourceHeadingTests(unittest.TestCase):
+    def test_joint_generation_requires_one_short_codex_range(self):
+        from host.reading_runtime import AgentReadingRuntime
+        runtime = AgentReadingRuntime(None, lambda: {'adapter': 'codex'})
+        runtime._candidate = Mock(return_value={'context': {}})
+        part = {'source_text': 'text', 'source_lines': [1, 1]}
+        for ranges in ([part, part], [{**part, 'source_text': 'a' * 6001}]):
+            self.assertIsNone(runtime.context_and_plan(source_id='paper', ranges=ranges))
+        runtime._candidate.assert_not_called()
+        runtime.context_and_plan(source_id='paper', ranges=[part])
+        runtime._candidate.assert_called_once()
+        self.assertIn('context, chunks', runtime._candidate.call_args.args[0])
+
     def test_code_comments_do_not_change_source_section_paths(self):
         for opening, closing in [('```python', '```'), ('~~~~python', '~~~~')]:
             with self.subTest(opening=opening):
@@ -130,6 +143,80 @@ class Stage4PreparationTests(unittest.TestCase):
     def tearDown(self):
         self.host.close()
         self.fixture.tearDown()
+
+    def test_auto_start_check_distinguishes_existing_preparation_from_pending_reset(self):
+        source = 'fixture-paper'
+        core = self.host.reading_app.core
+        self.assertFalse(core.has_preparation(source))
+        self.host.prepare_reading(source, request_id=uuid.uuid4().hex)
+        self.host.reading_workers[source].join(5)
+        self.assertTrue(core.status(source)['ready'])
+        with patch.object(core, '_plan_ready', side_effect=AssertionError('unexpected plan scan')):
+            self.assertTrue(core.has_preparation(source))
+        state = self.workspace / 'state.json'
+        saved = state.read_bytes()
+        try:
+            value = json.loads(saved)
+            value['pending_reading_resets'] = {source: 'new-reset'}
+            state.write_text(json.dumps(value), encoding='utf-8')
+            self.assertFalse(core.has_preparation(source))
+            self.assertIsNone(core.status(source))
+        finally:
+            state.write_bytes(saved)
+
+    def test_resume_skips_only_validated_context_ranges(self):
+        app = self.host.reading_app
+        source_id = "fixture-paper"
+        original = app._ranges(source_id)[0]
+        lines = original["source_text"].split("\n")
+        ranges = [{"source_lines": [1, 2], "source_text": "\n".join(lines[:2])},
+                  {"source_lines": [3, original["source_lines"][1]], "source_text": "\n".join(lines[2:])}]
+        context = self.runtime.context()
+        self.runtime.context = Mock(side_effect=[context, TimeoutError("late"), context])
+        with patch.object(app, "_ranges", return_value=ranges):
+            self.host.prepare_reading(source_id, request_id=uuid.uuid4().hex)
+            self.host.reading_workers[source_id].join(8)
+            failed = self.host.snapshot()["preparations"][source_id]
+            self.assertEqual({"completed": 1, "total": 2}, failed["context_batch"])
+            self.host.resume_preparation(source_id, request_id=uuid.uuid4().hex)
+            self.host.reading_workers[source_id].join(8)
+        ready = self.host.snapshot()["preparations"][source_id]
+        self.assertTrue(ready["ready"], ready)
+        self.assertNotIn("context_batch", ready)
+        self.assertEqual(3, self.runtime.context.call_count)
+        self.assertEqual(context, self.runtime.context.call_args.kwargs["previous"])
+        self.assertEqual([ranges[1]], self.runtime.context.call_args.kwargs["ranges"])
+
+    def _prepare_joint(self, *, bad_context=False, bad_plan=False):
+        path = self.workspace / 'sources/fixture-paper/reading/plans/plan-001/chunks.jsonl'
+        chunks = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+        draft = with_structure({'chunks': [{k: c[k] for k in ('section_path', 'source_lines', 'images')}
+                                          for c in chunks], 'glossary': []})
+        context = {} if bad_context else ReadingRuntimeDouble().context()
+        self.runtime.context_and_plan = Mock(return_value={
+            'context': context, **({'chunks': []} if bad_plan else draft)})
+        self.runtime.plan = Mock(return_value=draft)
+        self.host.prepare_reading('fixture-paper', request_id=uuid.uuid4().hex, rebuild=True)
+        self.host.reading_workers['fixture-paper'].join(5)
+        self.assertTrue(self.host.snapshot()['preparations']['fixture-paper']['ready'])
+        self.runtime.context_and_plan.assert_called_once()
+        self.assertIn('check', self.runtime.calls)
+
+    def test_joint_preparation_keeps_validation_and_skips_separate_calls(self):
+        self._prepare_joint()
+        self.assertNotIn('context', self.runtime.calls)
+        self.runtime.plan.assert_not_called()
+
+    def test_invalid_joint_context_falls_back_to_independent_passes(self):
+        self._prepare_joint(bad_context=True)
+        self.assertIn('context', self.runtime.calls)
+        self.runtime.plan.assert_called_once()
+
+    def test_invalid_joint_plan_reuses_valid_context_with_feedback(self):
+        self._prepare_joint(bad_plan=True)
+        self.assertNotIn('context', self.runtime.calls)
+        self.runtime.plan.assert_called_once()
+        self.assertIn('plan_feedback', self.runtime.plan.call_args.kwargs['context'])
 
     def test_preparation_only_notifies_then_manual_open_starts_reading(self):
         before = json.loads((self.workspace / "state.json").read_text(encoding="utf-8"))
@@ -672,6 +759,51 @@ class Stage4PreparationTests(unittest.TestCase):
             connection.close()
             server.shutdown()
             server.server_close()
+
+    def test_quality_review_retries_bad_quotes_without_weakening_validation(self):
+        from host.reading_runtime import AgentReadingRuntime
+        from core.workspace_errors import WorkspaceError
+        runtime = AgentReadingRuntime(None, None)
+        chunks = [{'chunk_id': 'one', 'source_lines': [1, 1], 'source_text': 'A small flower.',
+                   'translation': '一朵小花。', 'status': 'translated'}]
+        def issue(quote):
+            return {'coverage': ['one'], 'blocking': {}, 'advisory': {'one': [
+                {'category': 'wording', 'source_quote': quote, 'translation_quote': '小花', 'message': '措辞建议'}]}}
+        runtime._candidate = Mock(side_effect=[issue('wrong'), issue('small')])
+        result = runtime.check(source_id='paper', chunks=chunks, context={}, glossary=[])
+        self.assertEqual('small', result['advisory']['one'][0]['source_quote'])
+        self.assertIn('引文', runtime._candidate.call_args.args[1]['rejected_review'])
+        runtime._candidate = Mock(return_value=issue('wrong'))
+        with self.assertRaises(WorkspaceError):
+            runtime.check(source_id='paper', chunks=chunks, context={}, glossary=[])
+        self.assertEqual(2, runtime._candidate.call_count)
+
+    def test_resume_skips_only_verified_review_batches_and_preserves_opinions(self):
+        self.runtime.check_batches = lambda chunks: [chunks[:1], chunks[1:]]
+        batches = []
+        def review(**kwargs):
+            ids = [chunk["chunk_id"] for chunk in kwargs['chunks']]
+            batches.append(ids)
+            if len(batches) == 2:
+                raise ReadingExternalError('review interrupted')
+            return {'coverage': ids, 'blocking': {}, 'advisory': {},
+                    'source_issues': {ids[0]: '原文的拼写问题'} if len(batches) == 1 else {}}
+        self.runtime.check = review
+        self.host.prepare_reading('fixture-paper', request_id=uuid.uuid4().hex)
+        self.host.reading_workers['fixture-paper'].join(5)
+        failed = self.host.snapshot()['preparations']['fixture-paper']
+        self.assertEqual('failed', failed['status'])
+        self.assertEqual({'completed': 1, 'total': 2}, failed['check_batch'])
+        self.host.close()
+        self.host = HostService(self.workspace, self.fixture.root / "host", reading_runtime=self.runtime)
+        self.host.resume_preparation('fixture-paper', request_id=uuid.uuid4().hex)
+        self.host.reading_workers['fixture-paper'].join(5)
+        ready = self.host.reading_app.status('fixture-paper')
+        self.assertTrue(ready['ready'], ready.get('error'))
+        self.assertEqual([['chunk-001'], ['chunk-002', 'chunk-003'], ['chunk-002', 'chunk-003']], batches)
+        self.assertIn('chunk-001', ready['check']['source_issues'])
+        self.assertNotIn('check_checkpoint', ready)
+        self.assertNotIn('check_batch', ready)
 
     def test_check_interruption_requires_resume_without_retranslating(self):
         class InterruptedCheck(ReadingRuntimeDouble):

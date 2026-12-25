@@ -44,6 +44,7 @@ class Workbench:
         self.binding = WorkspaceBinding(self.settings.path, settings=self.settings)
         self.lock = threading.RLock()
         self.host = None
+        self.active_uploads = 0
         self.generation = uuid.uuid4().hex
         self.setup = BackendSetup(registry=self.registry)
         self.error = None
@@ -99,6 +100,19 @@ class Workbench:
         with self.lock:
             yield self.require_instance(instance)
 
+    @contextmanager
+    def upload_operation(self, instance):
+        # Pin the workspace, but let status, reading and cancellation requests
+        # through while receiving files or waiting for a remote model.
+        with self.lock:
+            service = self.require_instance(instance)
+            self.active_uploads += 1
+        try:
+            yield service
+        finally:
+            with self.lock:
+                self.active_uploads -= 1
+
     def save_backend_configuration(self, instance, payload):
         with ExitStack() as transition:
             with self.lock:
@@ -113,6 +127,8 @@ class Workbench:
         with self.lock:
             if expected_generation is not None and expected_generation != self.generation:
                 raise WorkspaceError('workspace_instance_changed', '工作区已更换，请重新载入；旧草稿未提交。')
+            if self.active_uploads:
+                raise WorkspaceError('workspace_busy', '正在接收材料，请等待导入结束后更换工作区。')
             if self.host:
                 with self.host.lock:
                     self.host._require_backend_admission()
@@ -146,7 +162,9 @@ class Workbench:
             old = self.host
             saved = False
             try:
-                target.snapshot()
+                # Explicit imports still validate all selected plans before
+                # replacing the saved binding, including non-current sources.
+                target.snapshot(validate_library=True)
                 selection = {'path': str(path), 'workspaceId': target.lease.manifest['workspaceId'],
                              'operationId': payload.get('requestId') or uuid.uuid4().hex}
                 self.binding.save(selection)

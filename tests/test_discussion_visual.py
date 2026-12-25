@@ -54,6 +54,16 @@ class DiscussionVisualTests(unittest.TestCase):
             def send(self, reply):
                 if purpose != 'candidate':
                     evidence = json.loads(reply['result']['text'])
+                    if getattr(owner, 'inline', False) and 'marker' in evidence:
+                        ref = [evidence['evidenceId']]
+                        block = dict(type='timeline', id='events', title='Example', events=[
+                            dict(when='First', action='Read', evidence=ref),
+                            dict(when='Next', action='Compare', evidence=ref)])
+                        self.events.put(dict(id=2, method='tool/call', params=dict(
+                            tool='focus_illustrate', arguments=dict(block=block))))
+                        return
+                    if 'markers' in evidence:
+                        evidence = dict(marker=evidence['markers'][0])
                     self.events.put({'method': 'message/completed', 'params': dict(itemId=self.message, text='A recorded value. ' + evidence['marker'])})
                 self.events.put({'method': 'turn/completed', 'params': {'status': 'completed'}})
             def submit(self):
@@ -77,6 +87,16 @@ class DiscussionVisualTests(unittest.TestCase):
         while self.host.visual_tasks.active and time.monotonic() < deadline:
             time.sleep(.01)
         self.assertFalse(self.host.visual_tasks.active)
+
+    def test_inline_citation_survives_reload_without_an_extra_turn(self):
+        self.inline = True
+        self.ask('Show the timeline.')
+        msg = self.host.snapshot()['conversation'][-1]
+        self.assertEqual(msg['evidence'][0]['evidenceId'], msg['illustrations'][0]['after'])
+        self.assertFalse(self.candidates)
+        self.host.close()
+        self.create_host()
+        self.assertEqual(msg['illustrations'], self.host.snapshot()['conversation'][-1]['illustrations'])
 
     def test_body_can_be_followed_before_visual_then_displayed_summary_survives_reload_and_two_turns(self):
         self.ask('Compare results.')

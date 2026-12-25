@@ -12,6 +12,7 @@ import shutil
 import threading
 import uuid
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -22,6 +23,7 @@ from .reading_workspace import (
     _last_plan_number, has_started_reading, validate_source_id,
 )
 from .source_library import SourceLibrary
+from .source_provenance import reuse_bundle_reads
 from .source_markdown import source_lines, trim_translation
 from .source_translation import SourceTranslation, TranslationIssue
 from .translation_quality import SEVERITIES, normalize_quality_report, quality_report, replace_chunk_review, saved_quality_findings
@@ -230,30 +232,45 @@ class ReadingCore:
             self._write(source_id, run)
             return run
 
-    def status(self, source_id: str, *, reading_version=None) -> dict | None:
+    def _version_run(self, state, source_id, reading_version):
+        run = self._read(source_id, reading_version)
+        reset_id = pending_reset(state, source_id, reading_version)
+        if run is None or (reset_id and run.get("reset_request_id") != reset_id):
+            return None
+        return run
+
+    def has_preparation(self, source_id: str) -> bool:
+        """Check if auto-start is needed. Readiness still requires status()."""
         with _LOCK:
+            state = _read_document(self.workspace / "state.json")
+            version = self._reading_version(source_id, state)
+            return self._version_run(state, source_id, version) is not None
+
+    def status(self, source_id: str, *, reading_version=None) -> dict | None:
+        with _LOCK, reuse_bundle_reads():
             state = _read_document(self.workspace / "state.json")
             if reading_version is None:
                 reading_version = self._reading_version(source_id, state)
-            run = self._read(source_id, reading_version)
+            run = self._version_run(state, source_id, reading_version)
             if run is None:
                 return None
             run.setdefault('reading_version', reading_version)
-            reset_id = pending_reset(state, source_id, reading_version)
-            if reset_id and run.get("reset_request_id") != reset_id:
-                return None
             if version_metadata(state, source_id, reading_version).get("revoked_preparation") == run["run_id"]:
                 run = {**run, "status": "cancelled", "error": "已重新阅读，旧准备已取消。"}
             selected = version_cursor(state, source_id, reading_version)
             selected_id = selected.get("current_plan_id")
-            selected_ready = bool(selected_id and self._plan_ready(source_id, selected_id, reading_version=reading_version))
+            # The selected certificate and the current run may refer to
+            # different plans. Share only identical reads within this lock.
+            plan_status = cache(self._plan_status)
+            selected_ready = bool(selected_id and self._plan_ready(
+                source_id, selected_id, reading_version=reading_version, plan_status=plan_status))
             if run["bundle"] != self._bundle_version(source_id, reading_version):
                 run.update(status='bundle_changed', error='准备对应的原文版本已变化。')
                 return {**run, "ready": False, "diagnostics": preparation_diagnostics(run),
                         "selected_plan_id": selected_id, "selected_ready": selected_ready, "candidate": False}
-            progress = self._plan_status(source_id, run["plan_id"], bundle=run["bundle"]) if run["plan_id"] else {
+            progress = plan_status(source_id, run["plan_id"], bundle=run["bundle"]) if run["plan_id"] else {
                 "total": 0, "completed": 0, "pending": []}
-            ready = run["status"] == "ready" and self._check_valid(source_id, run)
+            ready = run["status"] == "ready" and self._check_valid(source_id, run, plan_status=plan_status)
             resumable = run['status'] in ('failed', 'cancelled', 'interrupted')
             if run["status"] == "ready" and not ready:
                 resumable = self._plan_revisions_match(source_id, run)
@@ -677,7 +694,7 @@ class ReadingCore:
             self._write(source_id, run)
             return run, asset
 
-    def _plan_ready(self, source_id: str, plan_id: str, *, reading_version=None) -> bool:
+    def _plan_ready(self, source_id: str, plan_id: str, *, reading_version=None, plan_status=None) -> bool:
         run = self._read(source_id, reading_version) or {}
         certificate = run.get("ready_plans", {}).get(plan_id)
         if certificate is None and run.get("status") == "ready" and run.get("plan_id") == plan_id:
@@ -690,7 +707,7 @@ class ReadingCore:
                      'document_repairs', 'recovery_candidates', 'recovery_missing', 'segment_recovery', 'glossary_segments')))
                     and certificate.get("plan_revision") == _digest(_read_chunk_records(root / "chunks.jsonl"))
                     and certificate.get("glossary_revision") == _digest(_read_glossary(root / "glossary.tsv"))
-                    and not self._plan_status(source_id, plan_id, bundle=certificate["bundle"])["pending"]
+                    and not (plan_status or self._plan_status)(source_id, plan_id, bundle=certificate["bundle"])["pending"]
                     and certificate.get("content_revision") == self._content_revision(source_id, certificate)
                     and self._checked_document(source_id, certificate, reading_version, certificate))
         except WorkspaceError:
@@ -886,7 +903,7 @@ class ReadingCore:
                 and (not run.get('structure_revision') or ((root / 'structure.json').is_file()
                     and run['structure_revision'] == _digest(_read_document(root / 'structure.json')))))
 
-    def _check_valid(self, source_id: str, run: dict) -> bool:
+    def _check_valid(self, source_id: str, run: dict, *, plan_status=None) -> bool:
         if not self._plan_revisions_match(source_id, run):
             return False
         return bool(not any(run.get(key) for key in ('translation_commit', 'document_repairs',
@@ -895,7 +912,7 @@ class ReadingCore:
                     and not run['check'].get('blocking')
                     and run['check'].get('bundle', run['bundle']) == run['bundle']
                     and run['check'].get('reading_version', run.get('reading_version')) == run.get('reading_version')
-                    and not self._plan_status(source_id, run["plan_id"], bundle=run["bundle"])["pending"]
+                    and not (plan_status or self._plan_status)(source_id, run["plan_id"], bundle=run["bundle"])["pending"]
                     and run["check"].get("content_revision") == self._content_revision(
                         source_id, run, segment_authority=bool(run['check'].get('segment_authority')))
                     and self._checked_document(source_id, run, run.get('reading_version'), run['check']))
@@ -986,18 +1003,34 @@ class ReadingCore:
                 run['translation_issue'] = translation_issue
             self._write(source_id, run)
 
+    @staticmethod
+    def valid_context(context):
+        return (isinstance(context, dict) and bool(context.get("structure"))
+                and all(isinstance(context.get(key), list) for key in ("terms", "symbols", "references")))
+
+    def save_context_progress(self, source_id, run_id, attempt, bundle, context, coverage, total):
+        with _LOCK:
+            run = self._guard(source_id, run_id, attempt, bundle)
+            if run["context"] is not None or not self.valid_context(context):
+                raise WorkspaceError("reading_context_invalid", "全文分析结果不完整，请重试。")
+            run["context_checkpoint"] = {"coverage": coverage, "context": context,
+                                         "revision": _digest([coverage, context])}
+            run["context_batch"] = {"completed": len(coverage), "total": total}
+            self._write(source_id, run)
+
     def commit_context(self, source_id: str, run_id: str, attempt: str, bundle: str,
                        context: dict, coverage: list[list[int]]) -> dict:
         with _LOCK:
             run = self._guard_candidate(source_id, run_id, attempt, bundle, "context", {"context": context, "coverage": coverage})
             path = _source_bundle_at_version(self._root(source_id), bundle)
             total = len(source_lines((path / "content.md").read_text(encoding="utf-8")))
-            if not isinstance(context, dict) or not context.get("structure") or not isinstance(context.get("terms"), list) \
-                    or not isinstance(context.get("symbols"), list) or not isinstance(context.get("references"), list):
+            if not self.valid_context(context):
                 raise WorkspaceError("reading_context_invalid", "Whole-source context is incomplete")
             if not coverage or coverage[0][0] != 1 or coverage[-1][1] != total \
                     or any(a[1] + 1 != b[0] for a, b in zip(coverage, coverage[1:])):
                 raise WorkspaceError("reading_context_coverage", "Whole-source context did not cover the Bundle")
+            run.pop("context_checkpoint", None)
+            run.pop("context_batch", None)
             run.update(context={**context, "coverage": coverage}, context_revision=_digest([context, coverage]),
                        step="plan")
             self._write(source_id, run)
@@ -1759,6 +1792,15 @@ class ReadingCore:
             self._write(run['source_id'], run)
             return run, self._prepared_chunks(run), self._check_basis(run['source_id'], run)
 
+    def save_check_progress(self, identity, key, reports, total):
+        with _LOCK:
+            run = self._guard(*identity)
+            if run['step'] != 'check':
+                raise WorkspaceError("reading_attempt_changed", "质检阶段已结束。")
+            run['check_checkpoint'] = {'revision': _digest([key, reports]), 'reports': reports}
+            run['check_batch'] = {'completed': len(reports), 'total': total}
+            self._write(run['source_id'], run)
+
     def _prepared_chunks(self, run, *, legacy=False, document=None, asset=None, chunk_id=None):
         source_id, plan = run['source_id'], run['plan_id']
         root = self._root(source_id) / 'reading' / 'plans' / plan
@@ -1806,6 +1848,8 @@ class ReadingCore:
                 if chunk_id not in normalized['blocking']:
                     normalized['blocking'][chunk_id] = [{**issue, 'severity': 'blocking'}]
             run['check'] = self._versioned_check(run, quality_report(normalized, normalized['coverage']))
+            run.pop('check_checkpoint', None)
+            run.pop('check_batch', None)
             run['step'] = 'repair'
             if run['check']['passed'] and not run.get('recovery_candidates'):
                 self._publish_check(source_id, run)
@@ -1955,6 +1999,42 @@ class ReadingApplication:
                  "protected_ranges": [list(unit) for unit in protected
                                       if unit[0] <= start + 500 and unit[1] > start]}
                 for start in range(0, len(lines), 500)]
+
+    def _check_translations(self, identity, run, chunks, glossary, basis, notify):
+        split = getattr(self.runtime, 'check_batches', None)
+        batches = split(chunks) if callable(split) else [chunks]
+        def review(batch):
+            self.core._guard(*identity)
+            return self._call(run, self.runtime.check, source_id=run['source_id'], chunks=batch,
+                              context=run['context'], glossary=glossary)
+        if len(batches) <= 1:
+            return review(chunks)
+        # Reuse a prefix only for the identical review input, including the
+        # translation, plan, segment mappings and each batch boundary.
+        key = _digest([run['bundle'], run['plan_id'], basis, run['context'], glossary, batches])
+        saved = run.get('check_checkpoint')
+        reports = saved.get('reports') if isinstance(saved, dict) else None
+        if (not isinstance(reports, list) or len(reports) > len(batches)
+                or saved.get('revision') != _digest([key, reports])):
+            reports = []
+        try:
+            reports = [normalize_quality_report(report, batch) for report, batch in zip(reports, batches)]
+        except WorkspaceError:
+            reports = []
+        self.core.save_check_progress(identity, key, reports, len(batches))
+        notify()
+        for batch in batches[len(reports):]:
+            reports.append(normalize_quality_report(review(batch), batch))
+            self.core.save_check_progress(identity, key, reports, len(batches))
+            notify()
+        # commit_check independently validates full coverage and live revisions.
+        combined = {severity: {} for severity in SEVERITIES}
+        combined['coverage'] = []
+        for report in reports:
+            for severity in SEVERITIES:
+                combined[severity].update(report[severity])
+            combined['coverage'].extend(report['coverage'])
+        return combined
 
     def _prepare_document(self, source_id, run, glossary, notify):
         reading_version = run.get("reading_version", self.core._reading_version(source_id))
@@ -2272,19 +2352,46 @@ class ReadingApplication:
                 on_progress()
         try:
             ranges = self._ranges(source_id, reading_version=reading_version)
+            draft = None
             if run["context"] is None:
-                context = None
-                for part in ranges:
-                    context = self._call(run, self.runtime.context, source_id=source_id,
-                                         ranges=[part], previous=context)
                 coverage = [part["source_lines"] for part in ranges]
-                run = self.core.commit_context(source_id, run_id, attempt, bundle, context, coverage)
+                joint = getattr(self.runtime, 'context_and_plan', None)
+                if joint and run['plan_id'] is None and len(ranges) == 1:
+                    proposal = self._call(run, joint, source_id=source_id, ranges=ranges)
+                    if isinstance(proposal, dict) and 'context' in proposal:
+                        try:
+                            run = self.core.commit_context(source_id, run_id, attempt, bundle,
+                                                           proposal['context'], coverage)
+                        except WorkspaceError as exc:
+                            if exc.error_id != 'reading_context_invalid':
+                                raise
+                        else:
+                            draft = {k: v for k, v in proposal.items() if k != 'context'}
+                if run['context'] is None:
+                    saved = run.get("context_checkpoint")
+                    context, completed = None, 0
+                    if isinstance(saved, dict) and isinstance(saved.get("coverage"), list):
+                        prefix = saved["coverage"]
+                        if (0 < len(prefix) < len(ranges) and prefix == coverage[:len(prefix)]
+                                and self.core.valid_context(saved.get("context"))
+                                and saved.get("revision") == _digest([prefix, saved["context"]])):
+                            context, completed = saved["context"], len(prefix)
+                    for index, part in enumerate(ranges[completed:], completed + 1):
+                        self.core._guard(source_id, run_id, attempt, bundle)
+                        context = self._call(run, self.runtime.context, source_id=source_id,
+                                             ranges=[part], previous=context)
+                        if index < len(ranges):
+                            self.core.save_context_progress(source_id, run_id, attempt, bundle,
+                                                            context, coverage[:index], len(ranges))
+                            notify()
+                    run = self.core.commit_context(source_id, run_id, attempt, bundle, context, coverage)
                 notify()
             if run["plan_id"] is None:
                 planning_context = run["context"]
                 for planning_attempt in range(3):
-                    draft = self._call(run, self.runtime.plan, source_id=source_id, ranges=ranges,
-                                       context=planning_context)
+                    if draft is None or planning_attempt:
+                        draft = self._call(run, self.runtime.plan, source_id=source_id, ranges=ranges,
+                                           context=planning_context)
                     try:
                         run = self.core.commit_plan(source_id, run_id, attempt, bundle, draft)
                         break
@@ -2352,8 +2459,7 @@ class ReadingApplication:
                 check_chunks.append({**chunk, 'repair_review': {'original_issues': issues,
                                                                  'baseline_translation': chunk['translation']}}
                                     if issues else chunk)
-            report = self._call(run, self.runtime.check, source_id=source_id, chunks=check_chunks,
-                                context=run['context'], glossary=glossary)
+            report = self._check_translations(identity, run, check_chunks, glossary, basis, notify)
             run = self.core.commit_check(*identity, report, basis=basis)
             notify()
             if run['status'] != 'ready':

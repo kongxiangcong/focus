@@ -65,6 +65,49 @@ class HTMLIngestionTests(unittest.TestCase):
         app.confirm(staged["item_id"], services=["local-html"], purpose="read article", scope="ingestion")
         return app.process(staged["item_id"], request_id=staged["item_id"])
 
+    def test_verified_boundary_restores_adjacent_definition_or_epigraph_but_not_promotions(self):
+        definition = "A closure contains a function and the environment in which it was declared."
+        quote = '“A separate quotation introduces the very first paragraph.” — Author'
+        paragraph = "After the introduction, one particular example motivates the general case. " * 8
+
+        def choose_body(*args, input, **kwargs):
+            soup = BeautifulSoup(json.loads(input)["html"], "lxml")
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"content": str(soup.select_one("#chosen"))}))
+
+        for index, (prefix, lead, tag) in enumerate([
+            (f"<div><h1>Closures</h1><section><p>{definition}</p></section></div>", definition, "p"),
+            ("<h1>Closures</h1><p class='byline'>Author Name<br>7 March 2025</p>", "Author Name", "p"),
+            (f"<table><tr><td>{quote}</td></tr></table>", quote, "table"),
+            (f"<table><tr><td>{quote}<a href='/ad'>Promotion</a></td></tr></table>", "", ""),
+            (f"<div><h1>Another article</h1><section><p>{definition}</p></section></div>", "", ""),
+        ]):
+            html = f"<title>Closures</title><main>{prefix}<p id='chosen'>{paragraph}</p></main>"
+            self.source.write_text(html, encoding="utf-8")
+            candidate = self.root / f"candidate-{index}"
+            with self.subTest(prefix=prefix), patch("core.html_article.subprocess.run", side_effect=choose_body):
+                LocalHTMLParser().parse(self.source, candidate)
+                text = (candidate / "content.md").read_text(encoding="utf-8")
+                self.assertNotIn("Promotion", text)
+                if lead:
+                    self.assertEqual(1, text.count(lead))
+                    self.assertLess(text.index(lead), text.index("After the introduction"))
+                    ir = load_source_ir(candidate, text)
+                    block = next(b for b in ir["blocks"] if lead in b["markdown"])
+                    dom = BeautifulSoup(html, "lxml")
+                    self.assertIn(tag, [dom.select_one(sel).name for sel in block["anchors"]["html"]["selectors"]])
+                else:
+                    self.assertNotIn(definition, text)
+                    self.assertNotIn(quote, text)
+
+    def test_link_snapshot_requires_matching_title_and_url(self):
+        markup = saved_html().replace("<head>", "<head><title>Scheduling article</title>")
+        self.source.write_text(markup, encoding="utf-8")
+        for link in [{"title": "Another article", "url": "https://example.com/article"},
+                     {"title": "Scheduling article", "url": "https://example.com/other"}]:
+            with self.subTest(link=link), self.assertRaises(WorkspaceError) as caught:
+                LocalHTMLParser(verified_link=link).parse(self.source, self.root / "candidate")
+            self.assertEqual("article_snapshot_invalid", caught.exception.error_id)
+
     def test_offline_structure_and_media_survive_without_noise(self):
         self.source.write_text(saved_html().replace('<h2>Conclusion</h2>',
             '<h2>Conclusion</h2><a href="https://example.com/notes"><div>https://example.com/notes</div></a>'),
@@ -87,6 +130,20 @@ class HTMLIngestionTests(unittest.TestCase):
             block = next(block for block in ir['blocks'] if excerpt in block['markdown'])
             anchors = block['anchors']['html']
             self.assertEqual([tag], [archived.select_one(selector).name for selector in anchors['selectors']])
+
+    def test_embedded_image_bytes_bypass_readability_and_reach_the_bundle_unchanged(self):
+        bitmap = io.BytesIO()
+        Image.new("RGB", (128, 128), "blue").save(bitmap, "PNG", compress_level=0)
+        encoded = base64.b64encode(bitmap.getvalue()).decode()
+        self.source.write_text(saved_html(missing=True).replace(
+            "https://example.com/missing.png", "data:image/png;base64," + encoded), encoding="utf-8")
+        candidate = self.source.parent / "with-large-figure"
+        with patch("core.html_article.subprocess.run", wraps=subprocess.run) as node:
+            LocalHTMLParser().parse(self.source, candidate)
+        self.assertNotIn(encoded, node.call_args.kwargs["input"])
+        self.assertEqual(bitmap.getvalue(), (candidate / "images/image-001.png").read_bytes())
+        self.assertEqual(self.source.read_bytes(), (candidate / "source.html").read_bytes())
+        _validate_parser_bundle(candidate)
 
     def test_missing_article_image_fails_before_publication(self):
         self.source.write_text(saved_html(missing=True), encoding="utf-8")
@@ -255,7 +312,7 @@ class HTMLIngestionTests(unittest.TestCase):
 
             cli_workspace = self.root / 'cli-workspace'
             create_workspace(cli_workspace)
-            cli = Path(__file__).resolve().parents[1] / '.agents/skills/article-parser/scripts/article_parser.py'
+            cli = Path(__file__).resolve().parents[1] / '.agents/core/article_parser.py'
             completed = subprocess.run([sys.executable, str(cli), 'parse-file', str(self.source),
                                         '--workspace', str(cli_workspace)], capture_output=True, text=True)
             self.assertEqual(0, completed.returncode, completed.stderr)

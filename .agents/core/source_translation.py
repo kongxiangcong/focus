@@ -2,7 +2,8 @@
 from bisect import bisect_right
 
 from .reading_workspace import WorkspaceError, _read_document, _write_document
-from .source_blocks import SourceBlocks
+from .source_blocks import projected_blocks
+from .source_provenance import cached_bundle_read
 from .source_markdown import (
     MATH_RE, image_targets, normalize_translation_spacing, protected_source_ranges, source_headings, source_lines,
     translation_text_bounds, trim_translation, verbatim_ranges,
@@ -13,6 +14,7 @@ _MARKUP_LABELS = {'image': '图片链接', 'inline_math': '行内公式',
                   'block_math': '块级公式', 'verbatim': '原样保留的内容'}
 
 
+@cached_bundle_read
 def _protected(markdown):
     spans = []
     cursor = 0
@@ -32,7 +34,7 @@ def _protected(markdown):
         if start >= cursor:
             result.append((category, token))
             cursor = end
-    return result
+    return tuple(result)
 
 
 def _sequence_differences(expected, actual):
@@ -123,7 +125,7 @@ class TranslationIssue(WorkspaceError):
 class SourceTranslation:
     def __init__(self, root, bundle, source_id, bundle_version, reading_version, *, source=None, path=None):
         self.bundle = bundle
-        self.source = source if source is not None else SourceBlocks(bundle)
+        self.source = source if source is not None else projected_blocks(bundle)
         self.source_id = source_id
         self.bundle_version = bundle_version
         self.reading_version = reading_version

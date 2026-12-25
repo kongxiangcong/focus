@@ -1,15 +1,14 @@
 import type { ReadingDocument, ReadingSection } from "@focus/reader-contracts";
 import { hastAnnotatableText, type HastNode } from "./annotatable-text";
-import { markdownTree } from "./markdown-pipeline";
-import { normalizeMathWithLines } from "./math-markdown";
+import { sourceMarkdown } from "./markdown-pipeline";
 import type { SourceLines, SourcePosition } from "./source-position";
 
 type Heading = { level: number; title: string; lines: SourceLines };
 type Positioned = HastNode & { position?: { start: { line: number }; end: { line: number } } };
 
-function headings(markdown: string): Heading[] {
-  const { lines } = normalizeMathWithLines(markdown);
-  return (markdownTree(markdown).children ?? []).flatMap((node: Positioned) => {
+function headings(document: { markdown: string }): Heading[] {
+  const { normalized: { lines }, tree } = sourceMarkdown(document);
+  return (tree.children ?? []).flatMap((node: Positioned) => {
     const level = /^h([1-6])$/.exec(node.tagName ?? "");
     const position = node.position;
     if (!level || !position) return [];
@@ -32,6 +31,7 @@ function markdownSections(headings: readonly Heading[]): ReadingSection[] {
 
 const arabicNumber = /^(\d+(?:\.\d+)*)(?:[.、)．]\s*|\s+)/;
 const otherNumber = /^(?:[IVXLCDM]+[.)]\s+|第[〇零一二三四五六七八九十百千\d]+[章节篇部]\s*|附录\s*[A-Z]\b\s*|Appendix\s+[A-Z]\b\s*)/i;
+const articleMatter = /^(?:abstract|acknowledg(?:e)?ments?|references|bibliography|appendix(?:\s+.*)?|摘要|致谢|参考文献|附录.*)[.:：]?$/i;
 
 export type DirectorySection = {
   id: string; parentId: string | null; originalTitle: string; translatedTitle: string;
@@ -53,7 +53,7 @@ export function sourceSections(document: ReadingDocument | null) {
   const byId = new Map<string, DirectorySection>();
   if (!document) return { roots, order, byId };
 
-  const renderedHeadings = headings(document.markdown);
+  const renderedHeadings = headings(document);
   const headingByLine = new Map(renderedHeadings.map(heading => [heading.lines[0], heading]));
   const sections = document.sections ?? markdownSections(renderedHeadings);
   const first = sections[0];
@@ -70,6 +70,15 @@ export function sourceSections(document: ReadingDocument | null) {
     .map(segment => [segment.blockIds[0], segment]));
   const numbers = new Map<string | null, number>();
   const prefixes = new Map<string, string>();
+  const reserved = new Map<string | null, Set<string>>();
+  for (const section of sections) {
+    if (section.id === articleTitle) continue;
+    const number = arabicNumber.exec(headingByLine.get(section.sourceLines[0])?.title ?? section.title);
+    if (!number) continue;
+    const siblings = reserved.get(section.parentId) ?? new Set<string>();
+    siblings.add(number[1]);
+    reserved.set(section.parentId, siblings);
+  }
 
   for (const section of sections) {
     if (section.id === articleTitle) continue;
@@ -84,24 +93,32 @@ export function sourceSections(document: ReadingDocument | null) {
     let translatedHeading = false;
     if (block && segment && segment.sourceOffsets[0] === block.offsets[0] && segment.sourceOffsets[1] === block.offsets[1] &&
       segment.sourceLines[0] === lines[0] && segment.sourceLines[1] === lines[1]) {
-      const candidates = headings(segment.text);
+      const candidates = headings({ markdown: segment.text });
       translatedHeading = candidates.length === 1 && candidates[0].level === section.level && candidates[0].lines[0] === 1;
       if (translatedHeading && segment.granularity === "block") translated = candidates[0].title;
     }
 
     const authored = arabicNumber.exec(title);
-    const prefix = parent ? `${prefixes.get(parent.id)}.` : "";
+    const parentNumber = parent && prefixes.get(parent.id);
+    const prefix = parentNumber ? `${parentNumber}.` : "";
     const authoredIndex = authored?.[1].startsWith(prefix) ? Number(authored[1].slice(prefix.length).split(".")[0]) : 0;
-    const index = Math.max((numbers.get(parentId) ?? 0) + 1, authoredIndex);
-    numbers.set(parentId, index);
-    const number = authored?.[1] ?? `${prefix}${index}`;
+    const previous = numbers.get(parentId) ?? 0;
+    const suggested = `${prefix}${previous + 1}`;
+    const siblings = reserved.get(section.parentId);
+    // PDF extraction may flatten 3.1–3.5 onto the same heading level as 3.
+    // A subsection must not consume a top-level number. Keep unnumbered
+    // front/back matter clear of the paper's own numbering.
+    const skipNumber = siblings && (siblings.has(suggested) || articleMatter.test(title) ||
+      (previous > 0 && /^[A-Z]\s+[A-Z]{2,}\b/.test(title)));
+    const number = authored?.[1] ?? (skipNumber ? "" : suggested);
+    if (number) numbers.set(parentId, authored ? Math.max(previous, authoredIndex) : previous + 1);
     prefixes.set(section.id, number);
     const otherAuthored = otherNumber.exec(title);
-    const originalTitle = authored || otherAuthored ? title : `${number} ${title}`;
+    const originalTitle = authored || otherAuthored || !number ? title : `${number} ${title}`;
     let translatedTitle = originalTitle;
     if (translated) {
       const translatedNumber = arabicNumber.exec(translated);
-      if (translatedNumber?.[1] === number || otherNumber.test(translated)) translatedTitle = translated;
+      if (!number || translatedNumber?.[1] === number || otherNumber.test(translated)) translatedTitle = translated;
       else {
         const label = (authored?.[0] ?? otherAuthored?.[0] ?? number).trimEnd();
         translatedTitle = `${label} ${translated.replace(arabicNumber, "")}`;

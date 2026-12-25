@@ -4,6 +4,7 @@ import re
 from collections import Counter
 
 from .pdf_layout import archive_layout, project_pdf_layout
+from .pdf_text_regions import verified_layout
 from .source_ir_document import IR_FILE, IR_VERSION, IRSerializer, load_source_ir, project_source_blocks
 from .source_markdown import MARKDOWN_IMAGE_RE, MarkdownBlocks
 from .source_provenance import SOURCE_ORIGINALS, bundle_fingerprint, file_digest, quote_fingerprint
@@ -71,7 +72,7 @@ def build_source_ir(bundle, markdown, *, source_kind, html_spans=()):
     Separators preserve Markdown whitespace between the authored blocks.
     """
     markdown = markdown.replace('\r\n', '\n').replace('\r', '\n')
-    pdf = archive_layout(bundle, markdown) if source_kind == 'paper_pdf' else None
+    pdf = verified_layout(bundle, markdown, archive_layout(bundle, markdown)) if source_kind == 'paper_pdf' else None
     source = MarkdownBlocks(markdown, pdf=pdf)
     fragments = sorted(pdf['blocks'], key=lambda item: item['offsets']) if pdf else []
     blocks, sections = [], {}
@@ -79,6 +80,12 @@ def build_source_ir(bundle, markdown, *, source_kind, html_spans=()):
     cursor = fragment_index = html_index = 0
     for block in source.blocks:
         start, end = block['offsets']
+        # A PDF caption can be separated from its image by a hard line
+        # break. Archive that LF in the next separator, not in the image.
+        if pdf and end > start and markdown[end - 1] == '\n':
+            end = start + len(markdown[start:end].rstrip('\n'))
+            if end == start:
+                continue
         first, last = source.line_span(start, end)
         base_id = block['block_id']
         counts[base_id] += 1

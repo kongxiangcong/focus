@@ -36,7 +36,10 @@ def load_source_ir(bundle, markdown):
             anchor = block['anchors']['markdown']
             block_id = block['block_id']
             end = cursor + len(block['markdown'])
-            last = line + block['markdown'].count('\n')
+            next_line = line + block['markdown'].count('\n')
+            # Character bounds are half-open. A final LF belongs to the
+            # preceding line, even if a caption starts at the next offset.
+            last = next_line - int(block['markdown'].endswith('\n'))
             if (not isinstance(block_id, str) or not block_id or block_id in seen or not block['markdown']
                     or block.get('order') != order or block['separator_before'].strip()
                     or anchor['char_span'] != {'start': cursor, 'end': end}
@@ -44,10 +47,16 @@ def load_source_ir(bundle, markdown):
                 return None
             seen.add(block_id)
             cursor = end
-            line = last
+            line = next_line
         return ir
     except (FileNotFoundError, ValueError, TypeError, KeyError):
         return None
+
+
+def legacy_pdf_breaks(ir):
+    """V1 PDFs that older readers projected with plain Markdown block IDs."""
+    return bool(ir and ir['source_kind'] == 'paper_pdf'
+                and any(block['markdown'].endswith('\n') for block in ir['blocks']))
 
 
 def project_source_blocks(ir):

@@ -1,6 +1,6 @@
 # FOCUS
 
-FOCUS 是一个在本机运行的论文阅读网页：上传 PDF、SingleFile HTML 或 Markdown，按专题整理来源，生成阅读内容和博客，在同一页面提问、继续阅读并保存笔记。浏览器是日常使用入口；解析、模型调用和文件存储都在运行 FOCUS 后端的机器上完成。
+FOCUS 是一个在本机运行的论文阅读网页：粘贴公开文章或论文链接，或上传 PDF、SingleFile HTML 或 Markdown，按专题整理来源，生成阅读内容和博客，在同一页面提问、继续阅读并保存笔记。浏览器是日常使用入口；解析、模型调用和文件存储都在运行 FOCUS 后端的机器上完成。
 
 ## 本地部署
 
@@ -23,6 +23,7 @@ DEEPSEEK_API_KEY=
 
 - **PDF 解析**：后端默认先检查它所在机器的本地 MinerU（`http://127.0.0.1:18765`，4.2.3 Standard Tasks V1）。本地服务可用时，`MINERU_API_TOKEN` 留空；没有本地 MinerU 时，填入 mineru.net 的 Token，使用远端精准解析 API。浏览器所在电脑的 MinerU 不参与选择。
   在后端机器的独立 Python 3.11–3.14 环境运行 `python -m pip install "mineru==4.2.3"`，再用 `mineru-api --host 127.0.0.1 --port 18765 --tier standard` 启动服务。首次解析需准备 Standard 模型。升级前先完成旧服务中尚在运行的任务；已提交的任务绑定原服务和协议。
+- **PDF 组合图**在导入后由 Host 在后台恢复。打开工作区时会补处理旧论文，已有缓存可直接复用。正文显示预览图，点击放大后可在完整图和各张子图之间切换。处理只读取本地文件，不调用模型，也不重建译文或阅读计划。若缺少可靠的同页定位信息，阅读器保留原来的子图。升级时请用 `python -m pip install -r host/requirements.txt` 安装包含 `pypdfium2` 的依赖并重启 Host。
 - **模型**使用运行 Host 的电脑上已经安装的 CLI。Codex 复用本机 ChatGPT 登录，可在终端运行 `codex login` 完成授权。DeepSeek 使用 `dsh --profile acp`。已有 DeepSeek 凭据文件路径和模型偏好会保留。`.env` 保存在本机，已被 Git 忽略。
 
 启动网页后端：
@@ -38,10 +39,12 @@ python -m host --network
 连接检查通过后，FOCUS 自动保存并应用选中的后端和模型。前台任务运行时暂缓切换。Backend 和模型偏好在同一个 Host 的工作区之间共用。Windows 默认设置位置为 `%LOCALAPPDATA%/FOCUS/settings.json`，可用 `FOCUS_SETTINGS_FILE` 指定独立配置。自定义 Backend 的 JSON Manifest 放在实际设置文件同级的 `backends/` 目录，也可指定其他目录。
 
 ```bash
-python -m host --backend codex --model gpt-6-astra
+python -m host --backend codex --model gpt-6.3-astra
 python -m host --backend codex --backend-bin /path/to/codex
 python -m host --backends-dir /path/to/backends --check-runtime
 ```
+
+Codex 未指定模型时，Host 启动时读取 `CODEX_HOME`（默认 `~/.codex`）下 `config.toml` 的顶层 `model`，无法读取时使用 `gpt-6.3-astra`。Python 3.10 需安装 `tomli` 才能读取 TOML。所有 Codex 请求使用中等推理强度。已保存的具体模型优先于默认值。
 
 `--backend`、`--backend-bin`、`--model` 和 `--backends-dir` 优先于 `FOCUS_BACKEND`、`FOCUS_BACKEND_BIN`、`FOCUS_MODEL` 和 `FOCUS_BACKENDS_DIR`。命令行和环境变量只影响本次 Host 进程，跨工作区有效。设置页的“连接检查”通过后保存选择。启动指定的 Backend 或路径无效时仍可使用知识库，AI 操作会指出需要修正的配置。`--check-runtime` 只报告本机路径，可用 `--backend` 指定要检查的条目。
 
@@ -55,6 +58,18 @@ python -m host --backends-dir /path/to/backends --check-runtime
 
 外观偏好即时生效并自动保存在当前浏览器中。这些偏好独立于工作区备份、跨设备同步与后端配置。阅读页提供四档阅读宽度单选（窄 / 标准 / 宽 / 满宽，实际列宽随字号计算，窄屏自动退档），旧版像素宽度偏好会在加载时自动迁移到最接近的档位。
 
+## 从链接导入
+
+在「知识库 → 上传」中粘贴公开的 HTTP 或 HTTPS 链接，按需选择专题，点击「核验并导入」。支持 arXiv 摘要页、论文 PDF、网页文章和博客。一次核验一个链接。文件上传仍可多选。核验和文件传输都可以取消。批量上传中途取消时，已接收的文件留在任务中，后续文件不会继续上传。
+
+后端匿名获取内容，不使用浏览器登录状态。当前模型接收标题线索和正文片段进行核验。核验通过后才提取正文、保存原文快照、创建导入任务，并按现有流程准备阅读和带读博客。论文 PDF 沿用本地优先的 MinerU 选择规则。已保存的网页按来源网址去重，PDF 按文件内容去重。
+
+遇到登录、付费墙、人机验证、访问限制、目录页、模型无法确认全文或标题时，界面会显示原因。可更换链接或在有权保存原文时上传完整文件。仅支持标准端口的公开地址，不执行网页脚本。链接下载上限为 HTML 6 MiB、PDF 50 MiB。正文最多 80 张图片，单张外部图片不超过 12 MiB、外部图片合计不超过 40 MiB。
+
+文件标题取自正文、标题栏或可信的文档元数据。Markdown 文档头的标题用于知识库和目录，原件保留全部元数据。链接标题需要能在获取的内容中核实。无法确认标题时会提示补充标题或重新导入。
+
+如果处理被中断，先在任务中继续原任务。已有的可用解析结果、全文分析进度、翻译和质检批次会复用。质检报告缺少必要信息或引文不符时，内置模型会重新核对该批一次。仍无法核实时会保留进度并提示重试。远端提交结果不明时请核对原任务，避免重复提交。
+
 ## 最小使用例子
 
 1. 在“知识库”点击“上传”，选一篇 `paper.pdf`（支持多文件上传 PDF / SingleFile HTML / Markdown），创建专题“端侧 NPU”，点击“上传并准备阅读”。
@@ -63,7 +78,7 @@ python -m host --backends-dir /path/to/backends --check-runtime
 
 讨论可以读取当前绑定论文或文章的原文。所选 Backend 支持联网搜索时，也可提问“结合论文原文，搜索官方代码，解释这个调度策略如何实现。”阅读进度和笔记由 FOCUS 管理。
 
-开发或排查解析流程时使用 [Skills 与 Python CLI 调试说明](docs/FOCUS_Debug_CLI.md)；日常阅读无需这些命令。
+开发或排查解析流程时使用 [Python CLI 调试说明](docs/FOCUS_Debug_CLI.md)；日常阅读无需这些命令。
 
 ## 文章结构与导读
 

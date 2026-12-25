@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { readerSuccess, type ActiveStatusItem, type BlogArtifactName, type BlogStatus, type IngestionItem, type ProcessingBatch, type ReaderChunk, type ReaderHostResult, type ReaderHost, type ReadingDocument, type ReadingOpening, type ReadingPreparation, type ReadingWindow } from "@focus/reader-contracts";
+import { readerSuccess, type ActiveStatusItem, type BlogArtifactName, type BlogStatus, type IngestionItem, type TransferProgress, type ProcessingBatch, type ReaderChunk, type ReaderHostResult, type ReaderHost, type ReadingDocument, type ReadingOpening, type ReadingPreparation, type ReadingWindow } from "@focus/reader-contracts";
 import { WorkspaceApp } from "./WorkspaceApp";
 const empty: ReadingWindow = { status: "empty", current: null, history: [], conversation: [], source: { sourceId: "", title: "", topicId: null }, sessionId: "s1",
   agent: { run: null, catalog: { sources: [], topics: [] }, backend: "codex", backends: [{ id: "codex", label: "Codex" }, { id: "deepseek", label: "DeepSeek" }] } };
@@ -98,6 +98,69 @@ it("reloads the library after reconnecting without discarding a separate operati
   expect(screen.getByRole("alert")).toHaveTextContent("本地计划有冲突");
 });
 
+it("keeps rejected links editable and starts only a verified link in the selected topic", async () => {
+  const item: IngestionItem = { itemId: "link1", fileName: "article.html", status: "awaiting_confirmation",
+    topicTitle: "编译", topicId: null, sourceId: null, documentStatus: "not_started", topicStatus: "not_started", services: ["local-html"] };
+  const stageLink = vi.fn().mockResolvedValueOnce({ ok: false, error: { message: "需要登录" } })
+    .mockResolvedValueOnce(readerSuccess(item));
+  const { host } = setup([], empty, { stageLink });
+  fireEvent.click(await screen.findByRole("button", { name: "上传" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "专题" }), { target: { value: "编译" } });
+  const input = screen.getByPlaceholderText("粘贴 arXiv、文章或博客链接");
+  fireEvent.change(input, { target: { value: "https://example.org/login" } });
+  fireEvent.click(screen.getByRole("button", { name: "核验并导入" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("需要登录");
+  expect(host.startBatch).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "https://example.org/story" } });
+  fireEvent.click(screen.getByRole("button", { name: "核验并导入" }));
+  await waitFor(() => expect(host.startBatch).toHaveBeenCalledWith(["link1"], expect.any(String), true));
+  expect(stageLink).toHaveBeenLastCalledWith("https://example.org/story", { topicTitle: "编译" }, expect.anything(), expect.any(Function));
+  expect(host.stageIngestion).not.toHaveBeenCalled();
+});
+
+it("does not start a batch after cancelling a slow link check", async () => {
+  let finish!: (value: ReaderHostResult<IngestionItem>) => void;
+  const stageLink = vi.fn((_url: string, _target: unknown, _signal?: AbortSignal, _progress?: (value: TransferProgress) => void) =>
+    new Promise<ReaderHostResult<IngestionItem>>(resolve => { finish = resolve; }));
+  const { host } = setup([], empty, { stageLink });
+  fireEvent.click(await screen.findByRole("button", { name: "上传" }));
+  fireEvent.change(screen.getByPlaceholderText("粘贴 arXiv、文章或博客链接"), { target: { value: "https://example.org/story" } });
+  fireEvent.click(screen.getByRole("button", { name: "核验并导入" }));
+  expect(screen.getByText("正在获取链接内容…")).toBeVisible();
+  expect(screen.queryByText("核验链接中…")).toBeNull();
+  act(() => stageLink.mock.calls[0][3]?.({ stage: "model", completed: 0, total: 0 }));
+  expect(screen.getByText("模型正在核验正文和标题…")).toBeVisible();
+  act(() => stageLink.mock.calls[0][3]?.({ stage: "images", completed: 2, total: 7 }));
+  expect(screen.getByText("正在保存正文图片，已完成 2/7…")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(stageLink.mock.calls[0][2]?.aborted).toBe(true);
+  await act(async () => finish(readerSuccess({ itemId: "late", fileName: "article.html", status: "awaiting_confirmation",
+    topicTitle: null, topicId: null, sourceId: null, documentStatus: "not_started", topicStatus: "not_started", services: ["local-html"] })));
+  expect(host.startBatch).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "上传" })).toBeEnabled();
+});
+
+it("cancels a slow file transfer and skips later files and automatic processing", async () => {
+  let finish!: (result: ReaderHostResult<IngestionItem>) => void;
+  const stageIngestion = vi.fn((_file: File, _target: unknown, _signal?: AbortSignal, _progress?: (value: TransferProgress) => void) =>
+    new Promise<ReaderHostResult<IngestionItem>>(resolve => { finish = resolve; }));
+  const { host } = setup([], empty, { stageIngestion });
+  fireEvent.click(await screen.findByRole("button", { name: "上传" }));
+  const files = ["first.pdf", "second.pdf"].map(name => new File(["%PDF"], name));
+  fireEvent.change(screen.getByLabelText("上传材料"), { target: { files } });
+  fireEvent.click(screen.getByRole("button", { name: "上传并准备阅读" }));
+  expect(await screen.findByText(/正在上传第 1\/2 个文件/)).toBeVisible();
+  act(() => stageIngestion.mock.calls[0][3]?.({ stage: "upload", completed: 1, total: 4 }));
+  expect(screen.getByText("（25%）")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(stageIngestion.mock.calls[0][2]?.aborted).toBe(true);
+  await act(async () => finish(readerSuccess({ itemId: "late", fileName: "first.pdf", status: "awaiting_confirmation",
+    topicTitle: null, topicId: null, sourceId: null, documentStatus: "not_started", topicStatus: "not_started" })));
+  expect(stageIngestion).toHaveBeenCalledTimes(1);
+  expect(host.startBatch).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "上传" })).toBeEnabled();
+});
+
 it("accepts saved HTML and defaults to parsing with blog generation", async () => {
   const { host } = setup();
   const staged: IngestionItem = { itemId: "html-1", fileName: "article.html", status: "awaiting_confirmation", topicTitle: "编译", topicId: null, sourceId: null, documentStatus: "not_started", topicStatus: "not_started", services: ["local-html"] };
@@ -123,7 +186,7 @@ it("offers Markdown in the file picker and starts a dropped Markdown-only batch 
   fireEvent.drop(screen.getByRole("main"), { dataTransfer: { files: [file] } });
   expect(screen.getByLabelText("上传材料")).toHaveAttribute("accept", expect.stringContaining(".md,.markdown"));
   fireEvent.click(screen.getByRole("button", { name: "导入 Markdown" }));
-  await waitFor(() => expect(host.stageIngestion).toHaveBeenCalledWith(file, {}));
+  await waitFor(() => expect(host.stageIngestion).toHaveBeenCalledWith(file, {}, expect.any(AbortSignal), expect.any(Function)));
   await waitFor(() => expect(host.startBatch).toHaveBeenCalledWith(["md-1"], expect.any(String), false));
 });
 afterEach(cleanup);
@@ -245,8 +308,8 @@ it("freezes a mixed selection into one Topic batch and exposes each result", asy
   }]));
   fireEvent.click(screen.getByRole("button", { name: "上传并准备阅读" }));
   await waitFor(() => expect(host.startBatch).toHaveBeenCalledWith(["one.pdf", "two.html"], expect.any(String), true));
-  expect(host.stageIngestion).toHaveBeenNthCalledWith(1, files[0], { topicTitle: "编译" });
-  expect(host.stageIngestion).toHaveBeenNthCalledWith(2, files[1], { topicTitle: "编译" });
+  expect(host.stageIngestion).toHaveBeenNthCalledWith(1, files[0], { topicTitle: "编译" }, expect.any(AbortSignal), expect.any(Function));
+  expect(host.stageIngestion).toHaveBeenNthCalledWith(2, files[1], { topicTitle: "编译" }, expect.any(AbortSignal), expect.any(Function));
   fireEvent.click(screen.getByRole("button", { name: "任务详情" }));
   fireEvent.click(await screen.findByText("当前任务 / 待处理", { selector: "summary" }));
   expect(await screen.findByText("编译 · 部分完成")).toBeVisible();
@@ -278,7 +341,7 @@ it("starts parsing and blog with one explicit confirmation", async () => {
   fireEvent.change(screen.getByLabelText("上传材料"), { target: { files: [pdf] } });
   expect(host.stageIngestion).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "上传并准备阅读" }));
-  await waitFor(() => expect(host.stageIngestion).toHaveBeenCalledWith(pdf, { topicTitle: "编译" }));
+  await waitFor(() => expect(host.stageIngestion).toHaveBeenCalledWith(pdf, { topicTitle: "编译" }, expect.any(AbortSignal), expect.any(Function)));
   await waitFor(() => expect(host.startBatch).toHaveBeenCalledWith(["item-1"], expect.any(String), true));
   expect(host.confirmIngestion).not.toHaveBeenCalled();
   expect(host.processIngestion).not.toHaveBeenCalled();
@@ -540,6 +603,15 @@ it.each([
   expect(within(screen.getByRole("complementary", { name: "来源详情" })).getByText(message)).toBeVisible();
 });
 
+it.each([["context", "正在分析全文"], ["check", "正在检查译文"]] as const)("shows saved %s batches in reading details", async (step, label) => {
+  const preparation: ReadingPreparation = { source_id: "a-paper", step, status: "running", ready: false,
+    completed: 10, total: 10, error: null, plan_id: null, [step + "_batch"]: { completed: 1, total: 3 } };
+  setup([], { ...empty, preparations: { "a-paper": preparation } });
+  fireEvent.click(await screen.findByRole("button", { name: "A Paper" }));
+  const details = screen.getByRole("complementary", { name: "来源详情" });
+  expect(within(details).getByText("阅读准备中 · " + label + " · 1/3 批")).toBeVisible();
+});
+
 it("offers continued reading from library details without a redundant readiness notice", async () => {
   const preparation: ReadingPreparation = { source_id: "a-paper", step: "ready", status: "ready", ready: true, completed: 3, total: 3, error: null, plan_id: "plan-001" };
   const { host } = setup([], { ...empty, preparations: { "a-paper": preparation } });
@@ -578,7 +650,7 @@ it("T23/T24 uploads unclassified HTML and generates its blog", async () => {
   fireEvent.change(screen.getByLabelText("上传材料"), { target: { files: [file] } });
   fireEvent.click(screen.getByRole("button", { name: "开始解析并生成博客" }));
   await waitFor(() => expect(host.startBatch).toHaveBeenCalledWith(["item-1"], expect.any(String), true));
-  expect(host.stageIngestion).toHaveBeenCalledWith(file, {});
+  expect(host.stageIngestion).toHaveBeenCalledWith(file, {}, expect.any(AbortSignal), expect.any(Function));
 });
 
 it.each(["existing", "new", "unclassified"] as const)("uploads with a %s topic from the expandable picker", async mode => {
@@ -605,7 +677,7 @@ it.each(["existing", "new", "unclassified"] as const)("uploads with a %s topic f
   fireEvent.change(screen.getByLabelText("上传材料"), { target: { files: [file] } });
   fireEvent.click(screen.getByRole("button", { name: "上传并准备阅读" }));
   await waitFor(() => expect(host.startBatch).toHaveBeenCalledWith(["item-1"], expect.any(String), true));
-  expect(host.stageIngestion).toHaveBeenCalledWith(file, mode === "unclassified" ? {} : { topicTitle: mode === "new" ? "架构探索" : "编译" });
+  expect(host.stageIngestion).toHaveBeenCalledWith(file, mode === "unclassified" ? {} : { topicTitle: mode === "new" ? "架构探索" : "编译" }, expect.any(AbortSignal), expect.any(Function));
 });
 
 it('clears terminal statuses while an active chat continues, and keeps source management available later', async () => {
@@ -899,6 +971,23 @@ it("restores a preparation card and reports persistence failure if dismiss could
   fireEvent.click(screen.getByRole("button", { name: "关闭准备阅读提示" }));
   expect(await screen.findByText("关闭提示未保存", { selector: ".workspace-error" })).toBeVisible();
   expect(screen.getByText("准备超时", { exact: true })).toBeVisible();
+});
+
+it("uses snapshot tasks on direct reading and loads current metadata before editing", async () => {
+  history.replaceState(null, "", "/reading");
+  const source = { sourceId: "a-paper", title: "Old title", topicId: null };
+  const { host } = setup([], { ...empty, source, taskInbox: [], taskBatches: [] }, {
+    listReadingVersions: async () => readerSuccess([]),
+    getSourceDocument: async () => readerSuccess({ ...source, bundleVersion: "v1", markdown: "Read directly.", lineCount: 1 }),
+  });
+  const manage = await screen.findByRole("button", { name: "管理来源" });
+  for (const list of [host.listSources, host.listTopics, host.listInbox, host.listBatches]) expect(list).not.toHaveBeenCalled();
+  fireEvent.click(manage);
+  const dialog = await screen.findByRole("dialog", { name: "管理来源" });
+  expect(within(dialog).getByLabelText("来源原题")).toHaveValue("A Paper");
+  expect(within(dialog).getByLabelText("编译")).toBeChecked();
+  expect(host.listSources).toHaveBeenCalledTimes(1);
+  expect(host.listInbox).not.toHaveBeenCalled();
 });
 
 it("hides top chrome in reading fullscreen and restores it from the exit control", async () => {

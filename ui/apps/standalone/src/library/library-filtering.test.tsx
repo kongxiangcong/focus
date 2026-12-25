@@ -173,7 +173,7 @@ it("keeps the selected zero-count filter enabled, shows filter empty state and p
   expect(screen.getByText("当前筛选下没有材料。")).toBeInTheDocument(); fireEvent.click(screen.getByRole("button", { name: "显示全部状态" })); expect(filters().getByRole("button", { name: "全部0" })).toBeEnabled();
 });
 it("distinguishes empty library, search and empty Topic with their specific actions", async () => {
-  setup({ sources: [] }); await screen.findByText("知识库还是空的。把 PDF、SingleFile HTML 或 Markdown 拖到这里，或点击上传。"); fireEvent.click(screen.getByRole("button", { name: "上传材料" })); expect(screen.getByRole("dialog")).toBeInTheDocument(); cleanup();
+  setup({ sources: [] }); await screen.findByText("知识库还是空的。拖入 PDF、SingleFile HTML 或 Markdown，或点击上传粘贴文章或论文链接。"); fireEvent.click(screen.getByRole("button", { name: "上传材料" })); expect(screen.getByRole("dialog")).toBeInTheDocument(); cleanup();
   setup(); await loaded(); fireEvent.change(screen.getByRole("searchbox"), { target: { value: "absent" } }); expect(screen.getByText("没有标题匹配这次搜索。")).toBeInTheDocument(); fireEvent.click(screen.getByRole("button", { name: "清除搜索" })); expect(screen.getByRole("button", { name: "Alpha" })).toBeInTheDocument();
   chooseTopic("other"); expect(screen.getByText("这个专题还没有来源。可从任意来源的「管理来源」中加入专题。")).toBeInTheDocument(); fireEvent.click(screen.getByRole("button", { name: "查看全部材料" })); expect(screen.getByRole("button", { name: "Alpha" })).toBeInTheDocument();
 });
@@ -220,4 +220,11 @@ it("prefills the real Topic for upload and file drop, never Unfiled, and shows a
   const dataTransfer = { types: ["Files"], files: [new File(["pdf"], "test.pdf", { type: "application/pdf" })] };
   fireEvent.dragOver(screen.getByRole("main"), { dataTransfer }); expect(screen.getByText("松开即可上传")).toBeInTheDocument(); fireEvent.drop(screen.getByRole("main"), { dataTransfer }); expect(screen.getByText("松开即可上传").closest(".library-drop")).toHaveAttribute("aria-hidden", "true"); expect(screen.getByText("松开即可上传").closest(".library-drop")).toHaveAttribute("inert"); expect(screen.getByRole("combobox", { name: "专题" })).toHaveValue("编译"); expect(host.stageIngestion).not.toHaveBeenCalled(); fireEvent.click(screen.getByRole("button", { name: "取消" }));
   chooseTopic(UNFILED); fireEvent.click(screen.getByRole("button", { name: "上传" })); expect(screen.getByRole("combobox", { name: "专题" })).toHaveValue("");
+});
+
+it("keeps the first upload visible without suggesting an empty library", async () => {
+  setup({ sources: [], inbox: [{ ...item, status: "processing", sourceTitle: "First article" }] });
+  await screen.findByRole("region", { name: "入库中" });
+  expect(screen.getByText("First article")).toBeVisible();
+  expect(screen.queryByText(/知识库还是空的/)).not.toBeInTheDocument();
 });

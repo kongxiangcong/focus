@@ -48,14 +48,17 @@ def exercise(page, fixture, generate):
         candidate = fixture.backends.get(timeout=5)
         for b in CONTRACT['valid']:
             emit(candidate, b)
-        drawer.locator('.vg-svg').wait_for()
+        drawer.locator('.vg-svg:visible, .vg-relations:visible').first.wait_for()
         assert article.get_by_role('button', name='停止', exact=True).is_visible()
         candidate.events.put(dict(method='turn/completed',params=dict(status='completed')))
     article.get_by_role('button', name='收起讲解').wait_for()
     boxes = drawer.locator('.vg-node-box').evaluate_all('nodes => nodes.map(n => n.getBBox().x)')
     assert len(boxes) == 3 and len(set(boxes)) == 1, boxes
     assert drawer.locator('.vg-edge-path.is-dashed').get_attribute('d').count('Q') == 2
-    drawer.locator('.vg-node').first.click()
+    if drawer.locator('.vg-svg').first.is_visible():
+        drawer.locator('.vg-node').first.click()
+    else:
+        drawer.locator('.vg-relations button').first.click()
     quote = drawer.locator('blockquote')
     assert 'The alias address keeps source order.' in quote.inner_text()
     assert '当前段 · L4–6' in quote.inner_text()

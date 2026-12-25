@@ -126,7 +126,7 @@ def _request(
                       "rate_limit_exceeded" if exc.code == 429 else
                       "service_unavailable" if exc.code >= 500 else "mineru_http_error"),
         ) from exc
-    except urllib.error.URLError as exc:
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
         raise ParserError("MinerU network unavailable", error_id="service_unavailable") from exc
 
 
@@ -374,13 +374,19 @@ def _normalize(source: Path, archive: Path, output: Path, batch_id: str, model: 
 def _poll(batch_id: str, token: str, deadline: float, interval: float, on_progress=None) -> dict[str, Any]:
     url = f"{BASE_URL}/api/v4/extract-results/batch/{batch_id}"
     while True:
+        started = time.monotonic()
         result = _json_request("GET", url, token=token)
-        entries = result.get("data", {}).get("extract_result", [])
+        data = result.get("data", {})
+        if not isinstance(data, dict):
+            raise ParserError("MinerU 返回的任务状态不完整，请稍后继续。")
+        entries = data.get("extract_result", [])
         if not isinstance(entries, list) or not entries:
             state = "pending"
             entry: dict[str, Any] = {}
         else:
             entry = entries[0]
+            if not isinstance(entry, dict):
+                raise ParserError("MinerU 返回的任务记录无效，请稍后继续。")
             state = str(entry.get("state", "pending"))
         if on_progress:
             on_progress({"status": state, **({"percent": entry["progress"]} if isinstance(entry.get("progress"), (int, float)) else {})})
@@ -392,9 +398,15 @@ def _poll(batch_id: str, token: str, deadline: float, interval: float, on_progre
             )
         if state not in PENDING_STATES:
             raise ParserError(f"MinerU returned unknown task state: {state}", recoverable=False)
+        now = time.monotonic()
+        if now >= deadline:
+            raise ParserError(f"Polling timed out; resume with batch_id {batch_id}")
+        # Count network and checkpoint time towards the poll period.
+        # A slow response must not cause a burst of catch-up requests.
+        delay = max(interval / 2, interval - (now - started))
+        time.sleep(min(delay, deadline - now))
         if time.monotonic() >= deadline:
             raise ParserError(f"Polling timed out; resume with batch_id {batch_id}")
-        time.sleep(interval)
 
 
 def _complete(source: Path, output: Path, batch_id: str, model: str, language: str, timeout: float, interval: float, on_progress=None) -> None:
@@ -429,9 +441,12 @@ class MinerUHostedParser:
         }
         result = _json_request("POST", f"{BASE_URL}/api/v4/file-urls/batch", token=token, json_body=payload)
         data = result.get("data", {})
+        if not isinstance(data, dict):
+            raise ParserError("MinerU upload-link response is incomplete")
         batch_id = data.get("batch_id")
         urls = data.get("file_urls")
-        if not isinstance(batch_id, str) or not isinstance(urls, list) or len(urls) != 1:
+        if (not isinstance(batch_id, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,200}", batch_id)
+                or not isinstance(urls, list) or len(urls) != 1 or not isinstance(urls[0], str)):
             raise ParserError("MinerU upload-link response is incomplete")
         if on_reference is not None:
             on_reference(batch_id)
@@ -531,10 +546,8 @@ class MinerUIngestionParser:
                 transient=exc.recoverable,
             ) from exc
         content = (candidate / "content.md").read_text(encoding="utf-8", errors="replace")
-        title = next(
-            (match.group(1).strip() for line in content.splitlines() if (match := re.match(r"^#\s+(.+?)\s*$", line))),
-            source.stem,
-        )
+        from .source_titles import markdown_title
+        title = markdown_title(content, pdf=Path(source))
         short_name = "DeepStack" if "deepstack" in title.casefold() else title
         result = {"title": title, "short_name": short_name, "batch_id": batch_id}
         from .ingestion import persist_candidate_result

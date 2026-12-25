@@ -101,7 +101,7 @@ class ExplanationHostTests(ReadingFixture, unittest.TestCase):
         state = (self.workspace/'state.json').read_bytes()
         result = self.start()
         backend = self.backends.get(timeout=3)
-        self.assertTrue(backend.bounded_submission)
+        self.assertIsNotNone(backend.deadline)
         backend.events.put(dict(method='message/completed',params=dict(itemId='1',text=json.dumps(CONTRACT['valid'][0]))))
         backend.events.put(dict(method='turn/completed',params=dict(status='completed')))
         record = self.wait_event('completed', result['taskId'])['record']
@@ -156,3 +156,30 @@ class ExplanationHostTests(ReadingFixture, unittest.TestCase):
             finally:
                 release.set()
         self.assertFalse(ce.cache_path(self.workspace,new['scope']).exists())
+
+
+class StaticIllustrationTests(unittest.TestCase):
+    def test_turn_scope_and_partial_message(self):
+        ref = dict(relation='supports', sourceId='s', bundleVersion='v', quote=dict(exact='first'), marker='[[e:a]]')
+        scope = dict(sourceId='s', bundle='v', evidence={'a':ref, 'b':dict(ref, marker='[[e:b]]')})
+        block = dict(type='timeline', id='t', title='Events', events=[
+            dict(when='Start', action='read', evidence=['a']), dict(when='End', action='close', evidence=['b'])])
+        self.assertEqual(['[[e:a]]','[[e:b]]'], ce.register_illustration(scope,dict(block=block))['markers'])
+        msg = dict(answerRevision='rev', evidence=[dict(evidenceId='a')])
+        ce.attach_illustrations(msg,scope)
+        self.assertNotIn('illustrations',msg)
+        msg['evidence'].append(dict(evidenceId='b'))
+        ce.attach_illustrations(msg,scope)
+        self.assertEqual('b',msg['illustrations'][0]['after'])
+        for change in [dict(relation='context'), dict(sourceId='other'),dict(bundleVersion='other')]:
+            with self.assertRaises(ValueError):
+                ce.register_illustration(dict(scope, illustrations=[], evidence={'a':ref,'b':dict(ref,**change)}),dict(block=block))
+
+    def test_table_and_figure_must_come_from_source(self):
+        valid = dict(type='sourceFigure',id='f',title='Fig',notes=['Read left'],evidence=['e'])
+        for quote,ok in [('![fig](images/a.png)',True),('![fig](https://example.com)',False),
+                         ('![fig](images/../data)',False),('plain',False)]:
+            self.assertEqual(ok,ce.validate_block(valid, {'e':dict(quote=quote)},set()))
+        table = dict(type='sourceTable',id='s',title='Comparison',evidence=['e'])
+        self.assertTrue(ce.validate_block(table,{'e':dict(quote='|A|B|\n|---|---|\n|1|2|')},set()))
+        self.assertFalse(ce.validate_block(table,{'e':dict(quote='1 → 2')},set()))

@@ -22,7 +22,7 @@ def load_module(name: str, path: Path):
     return module
 
 
-ARTICLE = load_module("article_parser_current", ROOT / ".agents" / "skills" / "article-parser" / "scripts" / "article_parser.py")
+ARTICLE = load_module("article_parser_current", ROOT / ".agents/core/article_parser.py")
 
 
 class HostedPdf:

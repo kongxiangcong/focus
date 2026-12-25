@@ -25,7 +25,7 @@ def load_module(name: str, path: Path):
     return module
 
 
-ARTICLE = load_module("journey_article", ROOT / ".agents/skills/article-parser/scripts/article_parser.py")
+ARTICLE = load_module("journey_article", ROOT / ".agents/core/article_parser.py")
 
 
 class ArticleReadingJourneyTests(unittest.TestCase):

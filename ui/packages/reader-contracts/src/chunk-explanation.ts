@@ -139,7 +139,22 @@ export type DecisionBlock = {
   assumptions?: string[];
 };
 
+interface StaticFigure {
+  id: string;
+  title: string;
+  caption?: string;
+  caveat?: string;
+  illustrative?: never;
+  assumptions?: never;
+}
+export type StaticBlock = StaticFigure & (
+  | {type:"timeline"; events:{when:string; lane?:string; action:string; boundary?:boolean; evidence:string[]}[]}
+  | {type:"formula"; latex:string; terms:{symbol:string; meaning:string; evidence:string[]}[]}
+  | {type:"sourceTable"; evidence:string[]}
+  | {type:"sourceFigure"; evidence:string[]; notes:string[]}
+);
 export type ExplanationBlock =
+  | StaticBlock
   | TextBlock
   | FlowGraphBlock
   | LayersBlock
@@ -167,6 +182,7 @@ export interface ChunkExplanationRecord {
   blocks: readonly ExplanationBlock[];
   evidenceIndex: Record<string, ExplanationEvidenceEntry>;
   completedAt: string;
+  rejected?: number;
 }
 export type ChunkExplanationStart =
   | { cached: true; record: ChunkExplanationRecord }

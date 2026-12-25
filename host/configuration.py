@@ -108,6 +108,11 @@ class UserSettings:
         if not backend:
             return None
         config = {k: value[k] for k in ('backend', 'model', 'runtimePath', 'credentialFile') if k in value}
+        # Older saves materialized the default even when the preference was unpinned.
+        preferences = value.get('preferences')
+        preference = preferences.get(backend) if isinstance(preferences, dict) else None
+        if backend == 'codex' and isinstance(preference, dict) and preference.get('model', _USE_SAVED) is None:
+            config['model'] = None
         return self.normalize(self._migrated_paths(backend, config, value), allow_missing=True)
 
     def _migrated_paths(self, backend, config, document):
@@ -182,6 +187,8 @@ class UserSettings:
                          for spec in self.registry.list_specs() if spec.id in updated})
         document.update(normalized, preferences=preferences, runtimePathVersions=versions,
                         configurationOperationId=value.get('requestId') or uuid.uuid4().hex)
+        if normalized['backend'] == 'codex' and not value.get('model'):
+            document['model'] = None  # Resolve the CLI default again on the next Host launch.
         return document
 
     def save(self, value):

@@ -15,6 +15,29 @@ from test_workspace_portability import test_directory as fixture_directory
 
 
 class BackendRegistryTests(unittest.TestCase):
+    def test_codex_tracks_cli_default_until_a_model_is_pinned(self):
+        with fixture_directory() as root, patch.dict(os.environ, {'CODEX_HOME': str(root)}):
+            path = root / 'settings.json'
+            config = root / 'config.toml'
+            settings = UserSettings(path)
+            settings.save({'backend': 'codex'})
+            self.assertEqual('gpt-6.3-astra', settings.read()['model'])
+            legacy = settings.document()
+            legacy['model'] = 'gpt-6-astra'
+            settings.write(legacy)
+            config.write_text('model = "next-astra"\n[other]\nmodel = "ignored"', encoding='utf-8')
+            settings = UserSettings(path)
+            self.assertEqual('next-astra', settings.read()['model'])
+            self.assertIsNone(settings.preferences()['codex']['model'])
+            legacy.pop('preferences')
+            settings.write(legacy)
+            self.assertEqual('gpt-6-astra', settings.read()['model'])
+            settings.save({'backend': 'codex', 'model': 'pinned'})
+            config.write_text('model = [', encoding='utf-8')
+            settings = UserSettings(path)
+            self.assertEqual('pinned', settings.read()['model'])
+            self.assertEqual('gpt-6.3-astra', settings.registry.get_spec('codex').default_model)
+
     @unittest.skipIf(os.name == 'nt', 'POSIX symlink entry points')
     def test_deployed_entry_survives_service_path_and_cli_upgrade(self):
         with fixture_directory() as root:

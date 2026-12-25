@@ -6,9 +6,10 @@ import { useCallback, memo, useContext, useLayoutEffect, useMemo, useRef, type R
 import Markdown, { type Components, defaultUrlTransform } from "react-markdown";
 import "katex/dist/katex.min.css";
 import { AssetInstanceContext } from "./asset-context";
-import { imageUrl, scanFigures, type Figure, type FigureNode } from "./figures";
+import { FigureGroupContext } from "./figure-groups";
+import { imageIdentity, withAssetInstance, imageUrl, scanFigures, type Figure, type FigureNode } from "./figures";
 import { normalizeMathMarkdown } from "./math-markdown";
-import { remarkPlugins, rehypePlugins } from "./markdown-pipeline";
+import { remarkPlugins, rehypePlugins, sourceMarkdown } from "./markdown-pipeline";
 import { rehypeAnnotations, type RenderMark } from "./rehype-annotations";
 import { hastAnnotatableText, type HastNode } from "./annotatable-text";
 import { buildMarks, type Located, type PendingAnnotation, type ResolvedMark } from "./annotation-projection";
@@ -54,7 +55,8 @@ function rehypeSourceExcerpt({ lines: [first, last] }: { lines: SourceLines }) {
   };
 }
 
-export const MarkdownContent = memo(function MarkdownContent({ text, sourceId, bundleVersion, figures, onFigure, inlineFigures = false, marks, annotation, onAnnotations, sourceEvidence, onCitation, activeCitation, bodyRef }: {
+export const MarkdownContent = memo(function MarkdownContent({ inserts, text, sourceId, bundleVersion, figures, onFigure, inlineFigures = false, marks, annotation, onAnnotations, sourceEvidence, onCitation, activeCitation, bodyRef }: {
+  inserts?: Map<string, React.ReactNode[]>;
   text: string; sourceId?: string; bundleVersion?: string; figures?: readonly Figure[]; onFigure?: (figure: Figure) => void; inlineFigures?: boolean;
   bodyRef?: Ref<HTMLDivElement>;
   activeCitation?: string;
@@ -70,14 +72,22 @@ export const MarkdownContent = memo(function MarkdownContent({ text, sourceId, b
   const renderLink = useMemo<Components["a"]>(() => ({ children, href }) => href?.startsWith("#e-") && citationRef.current ?
     <button className="answer-evidence-number" data-citation={href.slice(3)} data-answer-target={activeCitationRef.current === href.slice(3) || undefined} onClick={event => { event.stopPropagation(); citationRef.current?.(href.slice(3), event.detail === 0, event.currentTarget); }}>{children}</button> : <a href={href} target="_blank" rel="noreferrer">{children}</a>, []);
   const instanceId = useContext(AssetInstanceContext);
+  const groups = useContext(FigureGroupContext);
   const figureHandler = useRef(onFigure); figureHandler.current = onFigure;
   const showFigure = useCallback((figure: Figure) => figureHandler.current?.(figure), []);
-  const markdown = useMemo(() => normalizeMathMarkdown(text), [text]);
+  const document = sourceEvidence?.document;
+  const prepared = document?.markdown === text ? sourceMarkdown(document) : undefined;
+  const markdown = useMemo(() => prepared?.normalized.markdown ?? normalizeMathMarkdown(text), [prepared, text]);
+  // ReactMarkdown and evidence/annotation plugins mutate nodes. Start with a
+  // private copy of the already sanitized, typeset tree for the full source.
+  const basePlugins: typeof rehypePlugins = prepared
+    ? [() => () => structuredClone(prepared.tree)] : rehypePlugins;
   function markFigures() {
     return (tree: FigureNode) => {
       if (!sourceId || !figures || !onFigure) return;
       for (const { node, id } of scanFigures(tree, sourceId, inlineFigures, markdown).nodes) {
-        const figure = figures.find(f => f.id === id);
+        const group = assetBundle === groups.version && groups.byImage.get(id);
+        const figure = figures.find(f => f.id === (group ? group.id : id));
         if (figure) node.data = { ...node.data, readerFigure: figure };
       }
     };
@@ -121,8 +131,29 @@ export const MarkdownContent = memo(function MarkdownContent({ text, sourceId, b
   }, [annotationKey, text, onAnnotations]);
   // Parent handlers may change on each token; retain the parsed tree for stable content.
   const assetBundle = sourceEvidence?.document.bundleVersion ?? bundleVersion;
-  const rendered = useMemo(() => <Markdown remarkPlugins={remarkPlugins} rehypePlugins={[...rehypePlugins, markFigures, ...evidencePlugins, ...annotationPlugins, ...(annotation ? [probe] : []), ...excerptPlugins]}
-    components={{ ...components, a: renderLink, span: ({ node, ...props }) => {
+  function insertFigures() {
+    return (tree: HastNode) => {
+      const pending = new Set(inserts?.keys());
+      tree.children = tree.children?.flatMap(node => {
+        const result = [node];
+        function visit(n: HastNode) {
+          const href = n.properties?.href;
+          if (n.tagName === "a" && typeof href === "string" && href.startsWith("#e-") && pending.delete(href.slice(3))) {
+            result.push({ type:"element", tagName:"div", properties:{dataIllustration:href.slice(3)}, children:[] });
+          }
+          n.children?.forEach(visit);
+        }
+        visit(node);
+        return result;
+      });
+    };
+  }
+  const rendered = useMemo(() => <Markdown remarkPlugins={remarkPlugins} rehypePlugins={[...basePlugins, markFigures, ...evidencePlugins, ...annotationPlugins, ...(annotation ? [probe] : []), ...excerptPlugins, ...(inserts ? [insertFigures] : [])]}
+    components={{ ...components, a: renderLink, div: ({node,...props}) => {
+      const key = node?.properties.dataIllustration;
+      return typeof key === "string" && inserts?.has(key)
+        ? <div className="inline-illustration" data-anno-ui="">{inserts.get(key)}</div> : <div {...props}/>;
+    }, span: ({ node, ...props }) => {
       const chunks = node?.properties.dataSourceChunkNotes;
       if (typeof chunks === "string" && sourceEvidence?.noteLinks) {
         const indices = chunks.split(" ").map(Number);
@@ -134,6 +165,18 @@ export const MarkdownContent = memo(function MarkdownContent({ text, sourceId, b
       return <SourceEvidenceMarkers items={items} />;
     }, img: ({ node, src, alt }) => {
       const figure = (node as FigureNode | undefined)?.data?.readerFigure;
+      if (sourceId && src && assetBundle && assetBundle === groups.version && !sourceEvidence?.excerpt) {
+        const id = imageIdentity(src, sourceId);
+        const group = groups.byImage.get(id);
+        if (group && (groups.zoom || onFigure)) {
+          if (id !== group.id) return null;
+          if (groups.zoom) return <button type="button" className="reader-composite" data-anno-ui="" aria-label={`放大${group.label}`}
+            onClick={event => groups.zoom?.(group, event.currentTarget)}>
+            <img loading="lazy" src={withAssetInstance(group.src, instanceId)} alt={group.caption} />
+          </button>;
+          return <button data-anno-ui="" className="reader-figure-link" onClick={() => showFigure(group)}>查看{group.label}</button>;
+        }
+      }
       return figure && onFigure ? <button data-anno-ui="" className="reader-figure-link" onClick={() => showFigure(figure)}>查看{figure.label}</button> : <img src={src} alt={alt ?? ""} loading="lazy" />;
     } }} urlTransform={(url, key) => {
       if (sourceId && key === "src") {
@@ -146,6 +189,6 @@ export const MarkdownContent = memo(function MarkdownContent({ text, sourceId, b
         return resolved;
       }
       return defaultUrlTransform(url);
-    }}>{markdown}</Markdown>, [markdown, activeCitation, sourceId, assetBundle, instanceId, inlineFigures, JSON.stringify(figures), !!onFigure, markKey, annotationKey, evidenceKey, !!onCitation]);
+    }}>{prepared ? "" : markdown}</Markdown>, [inserts, groups, prepared, markdown, activeCitation, sourceId, assetBundle, instanceId, inlineFigures, JSON.stringify(figures), !!onFigure, markKey, annotationKey, evidenceKey, !!onCitation]);
   return <div className="focus-markdown" ref={bodyRef}>{rendered}</div>;
 });

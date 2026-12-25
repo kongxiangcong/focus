@@ -340,10 +340,25 @@ it("appends a verified answer figure, reports display, keeps scroll and hides it
   pane.scrollTop = 123;
   app.emit(enabled);
   expect(await screen.findByRole("figure")).toHaveTextContent("Method");
-  expect(report).toHaveBeenCalledWith({ sourceId: "paper", bundleVersion: "v1", discussionId: "discussion", messageId: "answer",
-    answerRevision: "r1", blockId: "flow", mode: "flow" });
+  // The figure becomes queryable before its display effect has necessarily run.
+  await waitFor(() => expect(report).toHaveBeenCalledWith({ sourceId: "paper", bundleVersion: "v1", discussionId: "discussion", messageId: "answer",
+    answerRevision: "r1", blockId: "flow", mode: "flow" }));
   expect(pane.scrollTop).toBe(123);
   app.emit({ ...enabled, revision: 5, answerVisualsEnabled: false });
   expect(screen.queryByRole("figure")).toBeNull();
   expect(screen.getByText("Claim")).toBeVisible();
+});
+
+it("inserts an illustration at the supported paragraph and removes it on revision change", async () => {
+  const body = answer([first]);
+  const msg = body.conversation[0];
+  const events = ["Before","After"].map(when=>({when,action:"Step",evidence:[first.evidenceId]}));
+  const item = {after:first.evidenceId,revision:"r1",block:{type:"timeline" as const,id:"path",title:"Event order",events}};
+  const response = {...msg,content:msg.content+"\n\nNext paragraph",illustrations:[item]};
+  const enabled = {...body,answerVisualsEnabled:true,conversation:[response]};
+  const app = setup(enabled);
+  const heading = await screen.findByText("Event order");
+  expect(heading.compareDocumentPosition(screen.getByText("Next paragraph")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  app.emit({...enabled,revision:5,conversation:[{...response,answerRevision:"new"}]});
+  await waitFor(()=>expect(screen.queryByText("Event order")).toBeNull());
 });
